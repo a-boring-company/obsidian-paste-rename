@@ -170,7 +170,7 @@ export default class PasteRenamePlugin extends Plugin {
 				// Any open note may link the file, so it waits until all notes open now have closed.
 				const openNotesAtCreate = [...new Set(this.app.workspace.getLeavesOfType('markdown')
 					.map(leaf => (leaf.view as MarkdownView).file)
-					.filter((note): note is TFile => note !== null))]
+					.filter((note): note is TFile => note instanceof TFile))]
 				if (!openNotesAtCreate.length) return
 				this.pendingRenameRequests.push({ file, openNotesAtCreate, autoRename: this.settings.autoRename })
 				queueMicrotask(() => openNotesAtCreate.forEach(note => this.wakePendingFiles(note)))
@@ -230,7 +230,8 @@ export default class PasteRenamePlugin extends Plugin {
 		const isOpen = (file: TFile, sourceFile: TFile) =>
 			this.getOpenMarkdownView(sourceFile) && this.getExactVaultFile(file.path) === file
 		this.pendingRenameRequests = this.pendingRenameRequests
-			.filter(({ file, openNotesAtCreate }) => openNotesAtCreate.some(note => isOpen(file, note)))
+			.map(request => ({ ...request, openNotesAtCreate: request.openNotesAtCreate.filter(note => isOpen(request.file, note)) }))
+			.filter(request => request.openNotesAtCreate.length)
 		this.readyBursts = this.readyBursts
 			.map(burst => burst.filter(({ file, sourceFile }) => isOpen(file, sourceFile)))
 			.filter(burst => burst.length)
@@ -287,8 +288,8 @@ export default class PasteRenamePlugin extends Plugin {
 		})
 		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
 		const occurrences = mapCachedOccurrencesByTargetPath(candidates, requests.map(request => request.file.path), resolve)
-		const indexedTargets = new Set([...exact?.frontmatterLinks ?? [], ...exact?.referenceLinks ?? []].map(reference => resolve(reference.link)))
-		const ready = requests.filter(request => occurrences.has(request.file.path) || indexedTargets.has(request.file))
+		const propertyTargets = new Set(exact?.frontmatterLinks?.map(reference => resolve(reference.link)))
+		const ready = requests.filter(request => occurrences.has(request.file.path) || propertyTargets.has(request.file))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
 		this.readyBursts.push(ready.map(({ file, autoRename }) => ({ file, autoRename, sourceFile })))

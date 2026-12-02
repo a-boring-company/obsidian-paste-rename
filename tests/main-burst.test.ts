@@ -365,23 +365,6 @@ it.each([
 	expect(file.basename).toBe('renamed')
 })
 
-it('wakes an attachment linked only by a reference-style definition', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/manual.pdf'], content: '', recordMetadataOnProcess: false })
-	const { app, files: [file], plugin, sourceFile } = harness
-	const events = await registerDownloadEvents(harness)
-	plugin.settings.handleAllAttachments = true
-	plugin.settings.autoRename = true
-	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
-	const content = '[Manual][doc]\n\n[doc]: assets/manual.pdf'
-
-	events.create(file)
-	await app.vault.process(sourceFile, () => content)
-	const position = { start: { line: 2, col: 0, offset: 15 }, end: { line: 2, col: 24, offset: 39 } }
-	events.index(content, { referenceLinks: [{ id: 'doc', link: 'assets/manual.pdf', position }] })
-
-	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.pdf'))
-})
-
 it('renames every property-only download when the note is not reindexed between renames', async () => {
 	const filePaths = ['assets/cover.png', 'assets/banner.png']
 	const harness = createBurstProductionHarness({ filePaths, content: '', recordMetadataOnProcess: false })
@@ -555,6 +538,47 @@ it('keeps a pending download when another note focused at its creation closes', 
 	const local = '![](assets/download.png)'
 	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: local }] })
 	events.index(local)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
+})
+
+it('drops a pending file once each note open at its creation has closed, even if one reopens', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/download.png'], content: '' })
+	const { app, editor, editorSession, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+	const [sourceLeaf, otherLeaf] = app.workspace.getLeavesOfType('markdown')
+	const showLeaves = (...leaves: typeof sourceLeaf[]) => {
+		Object.assign(app.workspace, { getLeavesOfType: () => leaves })
+		events.layoutChange()
+	}
+
+	events.create(file)
+	showLeaves(otherLeaf)
+	showLeaves(sourceLeaf, otherLeaf)
+	showLeaves(sourceLeaf)
+	const local = '![](assets/download.png)'
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: local }] })
+	events.index(local)
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(file.path).toBe('assets/download.png')
+	expect(editorSession.view.save).not.toHaveBeenCalled()
+})
+
+it('ignores a deferred tab without a file when recording open notes', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/pasted.png'], content: '' })
+	const { app, editor, editorSession, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	const deferredLeaf = { view: {} }
+	Object.assign(app.workspace, { getLeavesOfType: () => [deferredLeaf, { view: editorSession.view }] })
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+
+	events.create(file)
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/pasted.png]]' }] })
+	events.editorChange()
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
 })
