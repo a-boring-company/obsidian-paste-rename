@@ -81,7 +81,7 @@ export default class PasteRenamePlugin extends Plugin {
 	pendingRenameRequests: PendingRenameRequest[] = []
 	readyBursts: RenameBurst[] = []
 	savedNotes = new Map<TFile, Promise<void>>()
-	indexResolvers = new Map<TFile, () => void>()
+	indexResolvers = new Map<TFile, (indexedText?: string) => void>()
 	processingBurst = false
 	unloaded = false
 	attachmentTypeWrites = createSerializedWriteQueue(cloneAttachmentTypeConfig)
@@ -89,7 +89,7 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async onload() {
 		this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => {
-			this.indexResolvers.get(file)?.()
+			this.indexResolvers.get(file)?.(data)
 			this.wakePendingFiles(file, data, cache)
 		}))
 		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
@@ -337,6 +337,8 @@ export default class PasteRenamePlugin extends Plugin {
 						const { outerLink } = reference
 						if (outerLink && (reference.start !== outerLink.start + 1 || reference.end !== outerLink.labelEnd)) continue
 						const { start, end } = outerLink ?? reference
+						// Only a link to a web copy gives way to the figure; a link to a vault file stays a link.
+						if (outerLink && !/^<?https?:/i.test(result.slice(outerLink.labelEnd + 2, end).trimStart())) continue
 						const original = result.slice(start, end)
 						if (/[\r\n]/.test(original)) continue
 						const file = this.resolveAttachment(sourceFile, reference.link)
@@ -405,20 +407,23 @@ export default class PasteRenamePlugin extends Plugin {
 			return
 		}
 		const extensions = new Map<TFile, { mtime: number; extension: Promise<string> }>()
+		const extensionOf = (file: TFile) => {
+			const cached = extensions.get(file)
+			if (cached?.mtime === file.stat.mtime) return cached.extension
+			const extension = this.renameExtension(file)
+			extensions.set(file, { mtime: file.stat.mtime, extension })
+			return extension
+		}
 		const modal = new ImageBatchRenameModal(
 			this.app,
 			() => this.scanBatchAttachments(view, sourceFile),
 			async tasks => {
 				const files = await this.scanBatchAttachments(view, sourceFile)
-				if (files) await this.renameBatch(sourceFile, tasks, new Set(files))
+				// A file can change while the dialog is open, so confirm with its current format.
+				const current = await Promise.all(tasks.map(async task => ({ ...task, extension: await extensionOf(task.file) })))
+				if (files) await this.renameBatch(sourceFile, current, new Set(files))
 			},
-			file => {
-				const cached = extensions.get(file)
-				if (cached?.mtime === file.stat.mtime) return cached.extension
-				const extension = this.renameExtension(file)
-				extensions.set(file, { mtime: file.stat.mtime, extension })
-				return extension
-			},
+			extensionOf,
 			() => {
 				this.modals = this.modals.filter(open => open !== modal)
 			},
@@ -455,8 +460,11 @@ export default class PasteRenamePlugin extends Plugin {
 				this.savedNotes.set(sourceFile, (async () => {
 					const disk = await this.app.vault.cachedRead(sourceFile)
 					if (this.unloaded || view.file !== sourceFile || view.getMode() !== 'source') return
-					const indexed = view.editor.getValue() === disk ? null
-						: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, resolve))
+					const text = view.editor.getValue()
+					// An index event for an earlier save must not release the wait for this one; unload releases it with no text.
+					const indexed = text === disk ? null : new Promise<void>(resolve => this.indexResolvers.set(sourceFile, indexedText => {
+						if ((indexedText ?? text) === text) resolve()
+					}))
 					await view.save()
 					await indexed
 				})().finally(() => {

@@ -593,6 +593,7 @@ it.each([
 	['a multiline destination', '[![](assets/photo.png)](\nhttps://example.invalid/full)'],
 	['indentation', ' [![](assets/photo.png)](https://example.invalid/full)'],
 	['a table cell', 'Photo | Caption\n--- | ---\n[![](assets/photo.png)](https://example.invalid/full) | Sunset'],
+	['a vault-file destination', '[![](assets/photo.png)](assets/report.pdf)'],
 ])('keeps a linked image in Markdown when it has %s', async (_context, content) => {
 	const filePath = 'assets/photo.png'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content })
@@ -738,6 +739,27 @@ it('repairs a mismatched extension in the instant batch command', async () => {
 
 	expect(file.path).toBe('assets/Note.webp')
 	expect(diskContent()).toBe(renderFigure({ src: 'assets/Note.webp', stem: 'Note', width: 80 }))
+})
+
+it('confirms a batch dialog with the format of a file changed after the preview', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '![[assets/photo.png]]' })
+	const { app, files: [file], plugin } = harness
+	const bytes = (text: string) => Uint8Array.from(text, character => character.charCodeAt(0)).buffer
+	const readBinary = vi.spyOn(app.vault, 'readBinary').mockResolvedValue(bytes('RIFF\x00\x00\x00\x00WEBP'))
+	const events = await registerDownloadEvents(harness)
+	events.runCommand(patternBatchCommand)
+	const [modal] = plugin.modals
+	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
+	const table = { empty: () => {}, createEl: () => table }
+	modal.invalidateBatchInput('namePattern', '^photo$')
+	modal.invalidateBatchInput('nameReplace', 'cover')
+	await modal.matchImageNames(table as unknown as HTMLElement)
+
+	readBinary.mockResolvedValue(bytes('\xff\xd8\xff\xe0'))
+	file.stat.mtime += 1
+	await modal.renameAll()
+
+	expect(file.path).toBe('assets/cover.jpeg')
 })
 
 it.each([
@@ -1146,6 +1168,22 @@ it('gives overlapping batch scans in either mode one save, one index wait and th
 
 	expect(await Promise.all(scans)).toEqual([[file], [file], [file]])
 	expect(save).toHaveBeenCalledTimes(1)
+})
+
+it('keeps waiting when an index event for an earlier save arrives after the batch saves', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const { files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+	events.index('')
+	await settle()
+	expect(file.path).toBe('assets/old.png')
+	events.index(content)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
 it('waits for the index when an embed is typed while the batch reads the note', async () => {
