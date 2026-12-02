@@ -60,7 +60,7 @@ describe('CommonMark attachment reference parsing', () => {
 	it('preserves the link and image spans for a linked image', () => {
 		expect(findReferenceOccurrences('[![](a.png)](https://x)')).toEqual([
 			{ kind: 'markdown', image: false, path: 'https://x', start: 0, end: 23, destinationStart: 13, destinationEnd: 22 },
-			{ kind: 'markdown', image: true, path: 'a.png', start: 1, end: 11, destinationStart: 5, destinationEnd: 10, outerLink: { start: 0, end: 23, labelEnd: 11 } },
+			{ kind: 'markdown', image: true, path: 'a.png', start: 1, end: 11, destinationStart: 5, destinationEnd: 10, outerLink: { start: 0, end: 23, labelEnd: 11, path: 'https://x' } },
 		])
 	})
 

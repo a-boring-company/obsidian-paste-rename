@@ -5,7 +5,7 @@ interface EmbedPath {
 
 export interface ReferencePath extends EmbedPath {
 	image: boolean
-	outerLink?: { start: number; end: number; labelEnd: number }
+	outerLink?: { start: number; end: number; labelEnd: number; path: string }
 	start: number
 	end: number
 	destinationStart: number
@@ -193,7 +193,7 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 				const embed = parseReferenceAt(label, offset)
 				if (!embed || !hasFilename(embed.path)) continue
 				occurrences.push({
-					...embed, outerLink: { start: reference.start, end: reference.end, labelEnd },
+					...embed, outerLink: { start: reference.start, end: reference.end, labelEnd, path: reference.path },
 					start: labelStart + embed.start, end: labelStart + embed.end,
 					destinationStart: labelStart + embed.destinationStart, destinationEnd: labelStart + embed.destinationEnd,
 				})

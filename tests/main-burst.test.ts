@@ -78,6 +78,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	const editorInitialContent = options.content
 	let editorContent = editorInitialContent
 	let diskContent = options.diskContent ?? editorInitialContent
+	let viewData = diskContent
 	const metadataResolve = (link: string): TFile | null => {
 		if (options.metadataResolve) return options.metadataResolve(link)
 		for (const file of files) if (linkForPath(file.path) === link) return file
@@ -105,11 +106,15 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		file: sourceFile, editor,
 		getMode: () => options.mode ?? 'source',
 		getViewData: () => diskContent,
-		save: vi.fn(async () => { diskContent = editorContent }),
+		// Like Obsidian, a save writes only edits made since the view last loaded or saved the file.
+		save: vi.fn(async () => {
+			if (editorContent !== viewData) diskContent = viewData = editorContent
+		}),
 	}) as unknown as MarkdownView
+	Object.defineProperty(view, 'data', { get: () => viewData })
 	const modify = () => {
 		if (options.mode === 'preview') return
-		const refreshEditor = () => { editorContent = diskContent }
+		const refreshEditor = () => { editorContent = viewData = diskContent }
 		if (options.deferModify) setTimeout(refreshEditor, 7)
 		else refreshEditor()
 	}
@@ -595,6 +600,7 @@ it.each([
 	['a table cell', 'Photo | Caption\n--- | ---\n[![](assets/photo.png)](https://example.invalid/full.png) | Sunset'],
 	['a vault-file destination', '[![](assets/photo.png)](assets/report.pdf)'],
 	['a web page destination', '[![](assets/photo.png)](https://publisher.example/article)'],
+	['a page link inside angle brackets', '[![](assets/photo.png)](<https://example.org/photo.jpg credits.html>)'],
 ])('keeps a linked image in Markdown when it has %s', async (_context, content) => {
 	const filePath = 'assets/photo.png'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content })
@@ -1306,7 +1312,7 @@ it('stops a batch quietly when unloaded while waiting for the saved note to be i
 it('lets files linked one at a time behind an open dialog share Apply to remaining files', async () => {
 	const paths = ['assets/one.png', 'assets/two.png', 'assets/three.png']
 	const harness = createBurstProductionHarness({ filePaths: paths, content: '', imageOutput: 'markdown' })
-	const { editor, files } = harness
+	const { editor, files, view } = harness
 	const events = await registerDownloadEvents(harness)
 	let release: () => void = () => undefined
 	const held = new Promise<void>(resolve => { release = resolve })
@@ -1323,6 +1329,7 @@ it('lets files linked one at a time behind an open dialog share Apply to remaini
 	for (const file of files) {
 		events.create(file)
 		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: `![[${file.path}]]\n` }] })
+		await view.save()
 		events.editorChange()
 		await settle()
 	}
@@ -1330,6 +1337,70 @@ it('lets files linked one at a time behind an open dialog share Apply to remaini
 
 	await vi.waitFor(() => expect(files.map(file => file.basename)).toEqual(['first', 'rest', 'source']))
 	expect(remaining).toEqual([false, true])
+})
+
+it('leaves a queued file pending when its link is removed while an earlier dialog is open', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png', 'assets/two.png'], content: '', imageOutput: 'markdown' })
+	const { editor, files: [one, two], view } = harness
+	const events = await registerDownloadEvents(harness)
+	let release: () => void = () => undefined
+	const held = new Promise<void>(resolve => { release = resolve })
+	dialogDecision = async () => {
+		await held
+		return { action: 'rename', name: 'renamed', applyToRemaining: false }
+	}
+	const link = (file: TFile) => {
+		events.create(file)
+		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: `![[${file.path}]]\n` }] })
+		void view.save()
+		events.editorChange()
+	}
+
+	link(one)
+	await settle()
+	link(two)
+	await settle()
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 1, ch: 0 }, text: '' }] })
+	await view.save()
+	release()
+
+	await vi.waitFor(() => expect(one.basename).toBe('renamed'))
+	await settle()
+	expect(two.path).toBe('assets/two.png')
+})
+
+it('lets the editor load a rename before a later file saves the note', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png', 'assets/two.png'], content: '# Note\n', deferModify: true, imageOutput: 'markdown' })
+	const { app, editor, files: [one, two], plugin, view } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	const append = (file: TFile) => {
+		const end = editor.offsetToPos(editor.getValue().length)
+		editor.transaction({ changes: [{ from: end, to: end, text: `![[${file.path}]]\n` }] })
+	}
+	// Obsidian links the next dropped file as soon as the first rename returns, before the editor loads it.
+	const rename = app.fileManager.renameFile.bind(app.fileManager)
+	vi.spyOn(app.fileManager, 'renameFile').mockImplementationOnce(async (file, path) => {
+		await rename(file, path)
+		events.create(two)
+		append(two)
+		events.editorChange()
+	})
+
+	events.create(one)
+	append(one)
+	events.editorChange()
+	await vi.waitFor(() => expect(one.path).toBe('assets/source.png'))
+	await settle()
+	expect(harness.diskContent()).toBe('# Note\n![[assets/source.png]]\n')
+
+	// The harness reloads the editor from disk instead of merging, so the link is added again before the autosave.
+	await new Promise(resolve => setTimeout(resolve, 10))
+	append(two)
+	await view.save()
+	events.index(harness.diskContent())
+	await vi.waitFor(() => expect(two.path).toBe('assets/source-1.png'))
+	expect(harness.diskContent()).toBe('# Note\n![[assets/source.png]]\n![[assets/source-1.png]]\n')
 })
 
 it('renames a dialog-confirmed file with its format at confirmation', async () => {

@@ -61,14 +61,13 @@ interface RenameRequest {
 	autoRename: boolean
 }
 
-type RenameBurst = { sourceFile: TFile; requests: RenameRequest[] }
-
 type PendingRenameRequest = RenameRequest & { openNotesAtCreate: TFile[] }
+
+type RenameBurst = { sourceFile: TFile; requests: PendingRenameRequest[] }
 
 interface RenameTask extends RenameRequest {
 	id: string
 	stem: string
-	extension: string
 	isMeaningful: boolean
 }
 
@@ -217,22 +216,27 @@ export default class PasteRenamePlugin extends Plugin {
 		const requests = this.pendingRenameRequests
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (!requests.length || !view) return
+		const targets = this.linkedTargets(sourceFile, view, indexedText, cache)
+		const ready = requests.filter(request => targets.has(request.file))
+		if (!ready.length) return
+		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
+		this.readyBursts.push({ sourceFile, requests: ready })
+		void this.processPendingBursts()
+	}
+
+	// The index decides, except for Source edits that Obsidian has not indexed yet, which only the live text shows.
+	linkedTargets(sourceFile: TFile, view: MarkdownView, indexedText?: string, cache?: CachedMetadata): Set<TFile | null> {
 		const inSourceMode = view.getMode() === 'source'
 		const content = inSourceMode ? view.editor.getValue() : indexedText ?? view.getViewData()
-		if (inSourceMode && cache && indexedText !== content) return
+		if (inSourceMode && cache && indexedText !== content) return new Set()
 		const targets = this.indexedTargets(sourceFile, content, cache ?? null)
-		// The index decides, except for Source edits that Obsidian has not indexed yet, which only the live text shows.
 		if (inSourceMode && !cache) {
 			for (const reference of this.createReferences(content)) {
 				const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
 				if (!/^(?: {4}|\t)/.test(content.slice(lineStart, reference.start))) targets.add(this.resolveAttachment(sourceFile, reference.link))
 			}
 		}
-		const ready = requests.filter(request => targets.has(request.file))
-		if (!ready.length) return
-		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
-		this.readyBursts.push({ sourceFile, requests: ready })
-		void this.processPendingBursts()
+		return targets
 	}
 
 	async processPendingBursts() {
@@ -246,8 +250,20 @@ export default class PasteRenamePlugin extends Plugin {
 				const { sourceFile } = burst
 				const joined = this.readyBursts.filter(next => next.sourceFile === sourceFile)
 				this.readyBursts = this.readyBursts.filter(next => next.sourceFile !== sourceFile)
+				const view = this.getOpenMarkdownView(sourceFile)
+				if (!view) continue
+				// Saving unsaved edits before the editor loads a newer file, such as a previous rename's link update,
+				// would write old links over it, so the files wait for the next index of the note.
+				const text = view.getMode() === 'source' ? view.editor.getValue() : view.data
+				const stale = text !== view.data && ![text, view.data].includes(await this.app.vault.read(sourceFile))
+				// A queued file can also lose its link while an earlier dialog is open, so it waits for a link again.
+				const targets = stale ? new Set<TFile | null>() : this.linkedTargets(sourceFile, view)
+				const requests = [burst, ...joined].flatMap(next => next.requests)
+				this.pendingRenameRequests.push(...requests.filter(request => !targets.has(request.file)))
+				const linked = requests.filter(request => targets.has(request.file))
+				if (!linked.length) continue
 				try {
-					await this.processRenameBurst({ sourceFile, requests: [burst, ...joined].flatMap(next => next.requests) })
+					await this.processRenameBurst({ sourceFile, requests: linked })
 				} catch (error) {
 					console.error('Could not process attachment renames', error)
 					if (!this.unloaded) new Notice('Could not process attachment renames')
@@ -260,19 +276,12 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async processRenameBurst({ sourceFile, requests }: RenameBurst) {
 		const view = this.getOpenMarkdownView(sourceFile)
-		if (!view) return
-		if (view.getMode() === 'source') await view.save()
+		if (view?.getMode() === 'source') await view.save()
 		const current = () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile))
 		const tasks: RenameTask[] = []
+		if (!current()) return
 		for (const { file, autoRename } of requests) {
-			if (!current()) return
-			tasks.push({
-				file,
-				autoRename,
-				...generateNewName(this.app, this.settings, sourceFile),
-				extension: await this.renameExtension(file),
-				id: String(tasks.length),
-			})
+			tasks.push({ file, autoRename, ...generateNewName(this.app, this.settings, sourceFile), id: String(tasks.length) })
 		}
 		let skipped = 0
 		let unfinished = 0
@@ -346,8 +355,7 @@ export default class PasteRenamePlugin extends Plugin {
 						const { start, end } = outerLink ?? reference
 						// Only a link to a web copy of an image gives way to the figure; a link to a page or a vault file stays.
 						if (outerLink) {
-							const [destination = ''] = result.slice(outerLink.labelEnd + 2, end - 1).trim().split(/\s+/)
-							const url = destination.replace(/^<|>$/g, '').replace(/[?#].*/, '')
+							const url = outerLink.path.replace(/[?#].*/, '')
 							const extension = url.slice(url.lastIndexOf('.') + 1).toLowerCase()
 							if (!/^https?:\/\//i.test(url) || !isImageExtension(extension, this.attachmentTypes)) continue
 						}
@@ -405,9 +413,11 @@ export default class PasteRenamePlugin extends Plugin {
 		return true
 	}
 
-	openRenameModal(task: RenameTask, hasRemaining: boolean): Promise<ModalChoice> {
+	// Automatic renames skip the preview, so only a dialog reads the format before the rename reads it again.
+	async openRenameModal(task: RenameTask, hasRemaining: boolean): Promise<ModalChoice> {
+		const extension = await this.renameExtension(task.file)
 		return new Promise(resolve => {
-			const modal = new ImageRenameModal(this.app, task.file, task.stem, task.extension, hasRemaining, this.attachmentTypes, resolve, () => {
+			const modal = new ImageRenameModal(this.app, task.file, task.stem, extension, hasRemaining, this.attachmentTypes, resolve, () => {
 				this.modals = this.modals.filter(open => open !== modal)
 			})
 			this.modals.push(modal)
