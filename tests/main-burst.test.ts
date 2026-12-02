@@ -222,6 +222,7 @@ async function runCreateBurst(harness: ReturnType<typeof createBurstProductionHa
 	for (const file of files) events.create(file)
 	events.index(harness.diskContent())
 	await new Promise<void>(resolve => setImmediate(resolve))
+	return events
 }
 
 it.each([
@@ -1420,6 +1421,53 @@ it('keeps a linked file pending when reading its note fails', async () => {
 	await vi.waitFor(() => expect(one.path).toBe('assets/source.png'))
 })
 
+it('opens no rename dialog when the plugin unloads during the format read', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '', imageOutput: 'markdown' })
+	const { app, editor, plugin, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	let release: () => void = () => undefined
+	vi.spyOn(app.vault, 'readBinary').mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(new ArrayBuffer(0)) }))
+	const dialog = vi.fn(() => ({ action: 'cancel', applyToRemaining: false }) as const)
+	dialogDecision = dialog
+
+	events.create(file)
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/photo.png]]' }] })
+	events.editorChange()
+	await vi.waitFor(() => expect(app.vault.readBinary).toHaveBeenCalled())
+	plugin.onunload()
+	release()
+	await settle()
+
+	expect(dialog).not.toHaveBeenCalled()
+})
+
+it('leaves a file linked during the save for the next run', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png', 'assets/two.png'], content: '', imageOutput: 'markdown' })
+	const { editor, files: [one, two], plugin, view } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	const append = (file: TFile) => {
+		const end = editor.offsetToPos(editor.getValue().length)
+		editor.transaction({ changes: [{ from: end, to: end, text: `![[${file.path}]]\n` }] })
+	}
+	const save = view.save.bind(view)
+	// Obsidian links the next dropped file while the save is writing, so the saved text lacks it.
+	vi.spyOn(view, 'save').mockImplementationOnce(async () => {
+		const saving = save()
+		events.create(two)
+		append(two)
+		await saving
+	})
+
+	events.create(one)
+	append(one)
+	events.editorChange()
+	await vi.waitFor(() => expect(one.path).toBe('assets/source.png'))
+	await settle()
+
+	expect(two.path).toBe('assets/two.png')
+})
+
 it('renames a dialog-confirmed file with its format at confirmation', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '', imageOutput: 'markdown' })
 	const { app, editor, files: [file] } = harness
@@ -1669,17 +1717,20 @@ it.each(['load settings', 'check user file', 'read user file', 'read shipped fil
 	},
 )
 
-it.each([false, true])('preserves attachments after a create-path save failure (%s)', async unloaded => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
+it.each([false, true])('keeps attachments pending after a create-path save failure (unloaded: %s)', async unloaded => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
 	const { view, plugin, files: [file] } = harness
-	vi.spyOn(view, 'save').mockImplementation(async () => {
+	vi.spyOn(view, 'save').mockImplementationOnce(async () => {
 		if (unloaded) plugin.onunload()
 		throw new Error('unavailable')
 	})
-	await runCreateBurst(harness, [file], true)
-	expect(file.path).toBe('assets/old.png')
-	expect(harness.diskContent()).toBe('![[assets/old.png]]')
+	const events = await runCreateBurst(harness, [file], true)
+	events.index(harness.diskContent())
+	await settle()
+
 	expect(noticeMessages).toEqual(unloaded ? [] : ['Could not process attachment renames'])
+	expect(file.path).toBe(unloaded ? 'assets/old.png' : 'assets/source.png')
+	expect(harness.diskContent()).toBe(unloaded ? '![[assets/old.png]]' : '![[assets/source.png]]')
 })
 
 it('uses the default figure width when persisted settings contain an invalid width', async () => {

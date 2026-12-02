@@ -248,6 +248,8 @@ export default class PasteRenamePlugin extends Plugin {
 					// Files stay pending until their note's run starts, so a file that lost its link waits for one again,
 					// and files that Obsidian linked one at a time behind a dialog share "Apply to remaining files".
 					const targets = this.linkedTargets(sourceFile, view)
+					// Obsidian's rename updates only links on disk, so the run takes only files linked in the saved text.
+					if (view.getMode() === 'source') await view.save()
 					const requests = this.pendingRenameRequests.filter(request => targets.has(request.file))
 					this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !requests.includes(request))
 					if (requests.length) await this.processRenameBurst(sourceFile, requests)
@@ -262,11 +264,8 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	async processRenameBurst(sourceFile: TFile, requests: RenameRequest[]) {
-		const view = this.getOpenMarkdownView(sourceFile)
-		if (view?.getMode() === 'source') await view.save()
 		const current = () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile))
 		const tasks: RenameTask[] = []
-		if (!current()) return
 		for (const { file, autoRename } of requests) {
 			tasks.push({ file, autoRename, ...generateNewName(this.app, this.settings, sourceFile), id: String(tasks.length) })
 		}
@@ -403,6 +402,7 @@ export default class PasteRenamePlugin extends Plugin {
 	// Automatic renames skip the preview, so only a dialog reads the format before the rename reads it again.
 	async openRenameModal(task: RenameTask, hasRemaining: boolean): Promise<ModalChoice> {
 		const extension = await this.renameExtension(task.file)
+		if (this.unloaded) return { action: 'cancel', applyToRemaining: false }
 		return new Promise(resolve => {
 			const modal = new ImageRenameModal(this.app, task.file, task.stem, extension, hasRemaining, this.attachmentTypes, resolve, () => {
 				this.modals = this.modals.filter(open => open !== modal)
