@@ -372,6 +372,7 @@ it('renames every property-only download when the note is not reindexed between 
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.autoRename = true
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+	vi.mocked(app.vault.adapter.list).mockImplementation(async () => ({ files: files.map(file => file.path), folders: [] }))
 	const content = '---\ncover: "[[assets/cover.png]]"\nbanner: "[[assets/banner.png]]"\n---'
 	const frontmatterLinks = [
 		{ key: 'cover', link: filePaths[0], original: `[[${filePaths[0]}]]` },
@@ -382,9 +383,8 @@ it('renames every property-only download when the note is not reindexed between 
 	await app.vault.process(sourceFile, () => content)
 	events.index(content, { frontmatterLinks } as CachedMetadata)
 
-	await vi.waitFor(() => expect(files.map(file => file.path)).not.toContain(filePaths[1]))
-	expect(files.map(file => file.path)).not.toContain(filePaths[0])
-	expect(harness.diskContent()).toBe(`---\ncover: "[[${files[0].path}]]"\nbanner: "[[${files[1].path}]]"\n---`)
+	await vi.waitFor(() => expect(files.map(file => file.path)).toEqual(['assets/renamed.png', 'assets/renamed-1.png']))
+	expect(harness.diskContent()).toBe('---\ncover: "[[assets/renamed.png]]"\nbanner: "[[assets/renamed-1.png]]"\n---')
 })
 
 it('wakes a paste from the Source pane when a Reading pane of the same note is listed first', async () => {
