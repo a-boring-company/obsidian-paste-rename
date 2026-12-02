@@ -175,6 +175,6 @@ export function lockInputMethodComposition(el: HTMLInputElement): CompositionSta
 
 export function previewPath(file: TFile, name: string) {
 	const parent = file.parent?.path
-	if (parent === '/') return name ? `/${name}` : ''
+	if (parent === '/') return name
 	return [parent, name].filter(Boolean).join('/')
 }

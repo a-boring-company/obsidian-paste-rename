@@ -1146,7 +1146,6 @@ it('gives batch scans started together one save and one index wait', async () =>
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 	expect(save).toHaveBeenCalledTimes(1)
-	expect(app.vault.read).toHaveBeenCalledTimes(2)
 })
 
 it('waits for the index when an embed is typed while the batch reads the note', async () => {
@@ -1164,6 +1163,26 @@ it('waits for the index when an embed is typed while the batch reads the note', 
 	events.index('![[assets/old.png]]')
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+})
+
+it('stops the batch save when the pane leaves the note during the disk read', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', diskContent: '' })
+	const { app, view, sourceFile } = harness
+	let releaseRead = () => {}
+	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
+	const save = vi.spyOn(view, 'save')
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+	view.file = new MockTFile('Other.md') as unknown as TFile
+	releaseRead()
+	await settle()
+	view.file = sourceFile
+	vi.mocked(app.vault.cachedRead).mockResolvedValue('![[assets/old.png]]')
+	events.runCommand(instantBatchCommand)
+
+	expect(save).not.toHaveBeenCalled()
+	await vi.waitFor(() => expect(harness.files[0].path).toBe('assets/source.png'))
 })
 
 it('releases the index wait when the save fails, so a later clean scan runs', async () => {

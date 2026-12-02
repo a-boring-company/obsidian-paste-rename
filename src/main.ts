@@ -456,6 +456,7 @@ export default class PasteRenamePlugin extends Plugin {
 				if (!saved) {
 					saved = (async () => {
 						const disk = await this.app.vault.cachedRead(sourceFile)
+						if (this.unloaded || view.file !== sourceFile || view.getMode() !== 'source') return
 						const indexed = view.editor.getValue() === disk ? null
 							: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, resolve))
 						await view.save()
