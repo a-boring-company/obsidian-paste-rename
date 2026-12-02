@@ -653,6 +653,7 @@ it.each([
 	['a multiline label', '[\n![](assets/photo.png)](https://example.invalid/full)'],
 	['a multiline destination', '[![](assets/photo.png)](\nhttps://example.invalid/full)'],
 	['indentation', ' [![](assets/photo.png)](https://example.invalid/full)'],
+	['a table cell', 'Photo | Caption\n--- | ---\n[![](assets/photo.png)](https://example.invalid/full) | Sunset'],
 ])('keeps a linked image in Markdown when it has %s', async (_context, content) => {
 	const filePath = 'assets/photo.png'
 	const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({ filePaths: [filePath], content })

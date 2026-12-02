@@ -21,6 +21,7 @@ describe('attachment reference replacement', () => {
 		['![[assets/old.png]]\ntext', '<figure>new</figure>\n\ntext'],
 		['prior\r\n![[assets/old.png]] trailing text', 'prior\r\n<figure>new</figure>\r\n\r\n trailing text'],
 		['prior\n![[assets/old.png]]   ', 'prior\n<figure>new</figure>   '],
+		['![[assets/old.png]] | Sunset', '![[assets/old.png]] | Sunset'],
 	])('preserves surrounding Markdown when converting %j', (content, expected) => {
 		const start = content.indexOf(original)
 		expect(replaceAttachmentReferenceWithFigure(content, { start, end: start + original.length, original }, figure)).toBe(expected)

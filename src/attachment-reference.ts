@@ -48,9 +48,10 @@ export function replaceAttachmentReferenceWithFigure(
 	const { start, end, original } = candidate
 	if (content.slice(start, end) !== original) return content
 	const lineStart = content.lastIndexOf('\n', start - 1) + 1
-	if (start !== lineStart || isInsideExcludedContext(content, start)) return content
 	const before = content.slice(0, start)
 	const after = content.slice(end)
+	// A cell separator on the same line means a table row without a leading pipe; a figure would split the row.
+	if (start !== lineStart || /^[^\r\n]*\|/.test(after) || isInsideExcludedContext(content, start)) return content
 	const lineEndings = before.match(/\r\n|\n|\r/g)
 	const fallbackLineEnding = lineEndings ? lineEndings[lineEndings.length - 1] : '\n'
 	return `${before}${figure}${figureBoundarySuffix(after, fallbackLineEnding)}${after}`
