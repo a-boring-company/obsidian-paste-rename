@@ -17,10 +17,17 @@ function stemFromPath(path: string): string {
 
 export function indexedFigures(text: string, cache: CachedMetadata | null | undefined, currentText = text) {
 	const figures: Array<{ start: number; end: number; path: string; width: number }> = []
+	const blocks: Array<{ start: number; block: string }> = []
 	for (const section of cache?.sections ?? []) {
 		if (section.type !== 'html') continue
-		const start = section.position.start.offset
-		const block = text.slice(start, section.position.end.offset).replace(/[\r\n]+$/, '')
+		// Figures one line apart share an HTML section.
+		let start = section.position.start.offset
+		for (const part of text.slice(start, section.position.end.offset).replace(/[\r\n]+$/, '').split(/(?<=<\/figure>)(\r?\n)(?=<figure )/)) {
+			if (!/^\r?\n$/.test(part)) blocks.push({ start, block: part })
+			start += part.length
+		}
+	}
+	for (const { start, block } of blocks) {
 		const image = /^<figure style="text-align: center;">\r?\n<img src="([^"]+)" alt="[^"]*" style="width: ([1-9]\d?|100)%;">/.exec(block)
 		if (!image) continue
 		const path = decodeGeneratedFigureSource(image[1])
