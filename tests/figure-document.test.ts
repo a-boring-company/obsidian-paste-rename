@@ -32,9 +32,12 @@ it.each(['\n', '\r\n'])('identifies each of two figures one line apart in one HT
 	])
 })
 
-it('identifies a canonical figure next to an edited one in the same HTML section', () => {
+it.each([
+	['a plain opening tag', (figure: string) => figure.replace('<figure style="text-align: center;">', '<figure>')],
+	['a comment in its caption', (figure: string) => figure.replace('</figcaption>', ' <!-- credit --></figcaption>')],
+])('identifies a canonical figure next to one with %s in the same HTML section', (_label, change) => {
 	const first = renderFigure({ src: 'assets/old.png', stem: 'old', width: 40 })
-	const text = first + '\n' + renderFigure({ src: 'assets/old.png', stem: 'old', width: 90 }).replace('<figure style="text-align: center;">', '<figure>')
+	const text = first + '\n' + change(renderFigure({ src: 'assets/old.png', stem: 'old', width: 90 }))
 	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([{ start: 0, end: first.length, path: 'assets/old.png', width: 40 }])
 })
 
@@ -51,6 +54,7 @@ it.each([
 	['an unsupported width', (figure: string) => figure.replace('width: 80%;', 'width: 0%;')],
 	['an HTML comment', (figure: string) => '<!--\n' + figure + '\n-->'],
 	['an HTML comment around three figures', (figure: string) => `<!--\n${figure}\n${figure}\n${figure}\n-->`],
+	['an HTML comment opened before it', (figure: string) => `<!-- note -->\n<figure>\n<!--\n${figure}\n-->`],
 ])('leaves an HTML section unowned when it has %s', (_label, change) => {
 	const text = change(renderFigure({ src: 'assets/old.png', stem: 'old', width: 80 }))
 	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([])

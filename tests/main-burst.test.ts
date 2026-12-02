@@ -795,6 +795,7 @@ it.each([
 	['svg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpg', '\xff\xd8\xff', 'jpg'],
 	['png', 'RIFF\x00\x00\x00\x00WEBP', 'png', 'webp'],
+	['png', '\xff\xd8\xff', 'jpg', 'jpeg'],
 ])('renames a pasted .%s using the final extension after indexing', async (original, header, extension, excludedFormat?) => {
 	const oldPath = `assets/pasted.${original}`
 	const harness = createBurstProductionHarness({
@@ -805,7 +806,7 @@ it.each([
 	const events = await registerDownloadEvents(harness)
 	if (excludedFormat) plugin.attachmentTypes.images = plugin.attachmentTypes.images.filter(ext => ext !== excludedFormat)
 	const [file] = files
-	const stem = excludedFormat ? 'Note-10' : 'Note-1'
+	const stem = extension === 'png' ? 'Note-10' : 'Note-1'
 	const expectedPath = `assets/${stem}.${extension}`
 	vi.spyOn(app.vault, 'readBinary').mockResolvedValue(Uint8Array.from(header, character => character.charCodeAt(0)).buffer)
 	plugin.settings.imageNamePattern = 'Note'

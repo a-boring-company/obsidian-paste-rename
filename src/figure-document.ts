@@ -22,11 +22,13 @@ export function indexedFigures(text: string, cache: CachedMetadata | null | unde
 		if (section.type !== 'html') continue
 		let start = section.position.start.offset
 		const html = text.slice(start, section.position.end.offset).replace(/[\r\n]+$/, '')
-		// A comment hides every figure in its section; figures one line apart share a section.
-		if (html.includes('<!--')) continue
+		// Figures one line apart share a section, and a comment can span several of them.
+		let inComment = false
 		for (const part of html.split(/(?=\r?\n<figure[\s>])/)) {
 			const lineBreak = /^\r?\n/.exec(part)?.[0].length ?? 0
-			blocks.push({ start: start + lineBreak, block: part.slice(lineBreak) })
+			if (!inComment) blocks.push({ start: start + lineBreak, block: part.slice(lineBreak) })
+			const token = Math.max(part.lastIndexOf('<!--'), part.lastIndexOf('-->'))
+			if (token >= 0) inComment = part.startsWith('<!--', token)
 			start += part.length
 		}
 	}

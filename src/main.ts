@@ -420,9 +420,10 @@ export default class PasteRenamePlugin extends Plugin {
 		const extension = current.toLowerCase()
 		if (!isImageExtension(extension, this.attachmentTypes)) return current
 		try {
-			const detected = sniffImageExtension(await this.app.vault.readBinary(file))
-			if (detected && detected !== extension && !(detected === 'jpeg' && extension === 'jpg')
-				&& isImageExtension(detected, this.attachmentTypes)) return detected
+			let detected = sniffImageExtension(await this.app.vault.readBinary(file))
+			// Either JPEG suffix is correct, so keep jpg, and use it when jpeg is not allowed.
+			if (detected === 'jpeg' && (extension === 'jpg' || !isImageExtension(detected, this.attachmentTypes))) detected = 'jpg'
+			if (detected && detected !== extension && isImageExtension(detected, this.attachmentTypes)) return detected
 		} catch (error) {
 			console.error('Could not read attachment format', error)
 		}
