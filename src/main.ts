@@ -449,26 +449,22 @@ export default class PasteRenamePlugin extends Plugin {
 	async scanBatchAttachments(view: MarkdownView, sourceFile: TFile): Promise<TFile[] | null> {
 		if (this.unloaded || view.file !== sourceFile) return null
 		try {
-			if (view.getMode() === 'source') {
-				// The index lags a save, so when the save changes the note, wait for Obsidian to index the saved text.
-				// Overlapping scans share one save, so they all get its result and none reads the index too early.
-				let saved = this.savedNotes.get(sourceFile)
-				if (!saved) {
-					saved = (async () => {
-						const disk = await this.app.vault.cachedRead(sourceFile)
-						if (this.unloaded || view.file !== sourceFile || view.getMode() !== 'source') return
-						const indexed = view.editor.getValue() === disk ? null
-							: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, resolve))
-						await view.save()
-						await indexed
-					})().finally(() => {
-						this.savedNotes.delete(sourceFile)
-						this.indexResolvers.delete(sourceFile)
-					})
-					this.savedNotes.set(sourceFile, saved)
-				}
-				await saved
+			// The index lags a save, so when a Source save changes the note, wait for Obsidian to index the saved text.
+			// Overlapping scans in any mode share that save, so they all get its result and none reads the index too early.
+			if (view.getMode() === 'source' && !this.savedNotes.has(sourceFile)) {
+				this.savedNotes.set(sourceFile, (async () => {
+					const disk = await this.app.vault.cachedRead(sourceFile)
+					if (this.unloaded || view.file !== sourceFile || view.getMode() !== 'source') return
+					const indexed = view.editor.getValue() === disk ? null
+						: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, resolve))
+					await view.save()
+					await indexed
+				})().finally(() => {
+					this.savedNotes.delete(sourceFile)
+					this.indexResolvers.delete(sourceFile)
+				}))
 			}
+			await this.savedNotes.get(sourceFile)
 		} catch (error) {
 			console.error('Could not save the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not save the active note before batch rename')

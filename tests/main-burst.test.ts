@@ -1127,24 +1127,24 @@ it('makes an overlapping batch scan wait for the first save to be indexed', asyn
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
-it('gives batch scans started together one save and one index wait', async () => {
+it('gives overlapping batch scans in either mode one save, one index wait and the same result', async () => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
-	const { app, view, files: [file] } = harness
+	const { app, plugin, view, sourceFile, files: [file] } = harness
 	let releaseRead = () => {}
 	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
 	const save = vi.spyOn(view, 'save')
 	const events = await registerDownloadEvents(harness)
+	const readingView = Object.assign(new MockMarkdownView(), { file: sourceFile, getMode: () => 'preview' }) as unknown as MarkdownView
 
-	events.runCommand(instantBatchCommand)
-	events.runCommand(instantBatchCommand)
+	const scans = [plugin.scanBatchAttachments(view, sourceFile), plugin.scanBatchAttachments(view, sourceFile)]
 	await settle()
+	scans.push(plugin.scanBatchAttachments(readingView, sourceFile))
 	releaseRead()
 	await settle()
-	expect(file.path).toBe('assets/old.png')
 	events.index(content)
 
-	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+	expect(await Promise.all(scans)).toEqual([[file], [file], [file]])
 	expect(save).toHaveBeenCalledTimes(1)
 })
 
