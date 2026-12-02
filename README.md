@@ -1,6 +1,6 @@
 # Paste Rename
 
-Paste Rename renames images and other attachments when they are added to an [Obsidian](https://obsidian.md/) vault. It is the maintained successor to [Paste image rename](https://github.com/reorx/obsidian-paste-image-rename).
+Paste Rename renames new images and other attachments when an open [Obsidian](https://obsidian.md/) note links to them. It is the maintained successor to [Paste image rename](https://github.com/reorx/obsidian-paste-image-rename).
 
 The successor uses repository slug `obsidian-paste-rename`, plugin ID `paste-rename`, and display name **Paste Rename**. Version 2.0.0 requires Obsidian 1.1.1 or newer for atomic vault processing and metadata change events. It is not yet listed in Obsidian's Community Plugins directory.
 
@@ -20,13 +20,15 @@ Reload Obsidian, then enable **Paste Rename** under **Settings > Community plugi
 
 ## Use
 
-Paste an image or an allowlisted attachment into an open Markdown note. Enter a filename without the extension, then press Enter. New installs use centered HTML figures for configured image types and handle all allowlisted attachments; existing saved settings are preserved. Set **Image output** to Markdown to keep Obsidian's generated links, or enable **Auto rename** to skip the prompt.
+Paste an image or an allowlisted attachment into an open Markdown note. Paste Rename also handles attachments saved by Obsidian’s **Download attachments** command once the open note links to them. Enter a filename without the extension, then press Enter. New installs use centered HTML figures for configured image types and handle all allowlisted attachments; existing saved settings are preserved. Set **Image output** to Markdown to keep Obsidian's generated links, or enable **Auto rename** to skip the prompt.
 
 HTML figures are emitted only for eligible column-zero/top-level image refs; container, indented, and fenced/code refs retain their existing Markdown/wiki syntax.
 
-The popup is shown once per file in a short create burst. **Apply to remaining files** keeps the current confirmed name for the current file and uses each remaining file's own generated default. Cancel leaves names unchanged. Files are renamed in their existing vault directory.
+When several new attachments become linked together, the popup is shown once per file. **Apply to remaining files** keeps the current confirmed name for the current file and uses each remaining file's own generated default. Cancel leaves names unchanged. Files are renamed in their existing vault directory.
 
 The checked-in `attachment-types.default.json` contains immutable shipped defaults. On first load, Paste Rename creates the editable `attachment-types.json`; existing user configuration remains authoritative across plugin updates. The settings tab provides comma-separated editors and **Reset defaults**; valid edits are written immediately. Invalid manual JSON uses defaults without overwriting the file. Unknown technical extensions and excluded extensions are ignored.
+
+When renaming an image, Paste Rename uses its detected PNG, JPEG, GIF, WebP, or AVIF extension if the format differs from its current extension and the detected extension is on the image allowlist. Both batch rename commands also apply this correction.
 
 The default pattern is `{{fileName}}`. Available variables are:
 

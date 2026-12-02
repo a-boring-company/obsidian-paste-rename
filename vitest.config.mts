@@ -16,11 +16,11 @@ export default defineConfig({
 			include: [
 				'src/attachment-types.ts',
 				'src/filename.ts',
+				'src/image-extension.ts',
 				'src/figure.ts',
 				'src/embeds.ts',
 				'src/attachment-path.ts',
 				'src/batch-state.ts',
-				'src/embed-location.ts',
 				'src/template.ts',
 				'src/burst.ts',
 				'src/retry.ts',

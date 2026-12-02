@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { extractReferencePath, findReferenceOccurrences, pathsEqual } from '../src/embeds'
+import { extractReferencePath, findReferenceOccurrences } from '../src/embeds'
 
 describe('CommonMark attachment reference parsing', () => {
 	it('extracts wiki and Markdown references with logical destinations', () => {
@@ -12,8 +12,6 @@ describe('CommonMark attachment reference parsing', () => {
 		expect(extractReferencePath('![alt](folder/image_(1).png)')).toMatchObject({ path: 'folder/image_(1).png' })
 		expect(extractReferencePath('![outer [inner] alt](folder/image.png)')).toMatchObject({ path: 'folder/image.png' })
 		expect(extractReferencePath('![alt](folder/file\\name.png)')).toMatchObject({ path: 'folder/file\\name.png' })
-		expect(pathsEqual('folder/my\\(image\\).png', 'folder/my(image).png')).toBe(true)
-		expect(pathsEqual('bad%name.png', 'bad%name.png')).toBe(true)
 	})
 
 	it('accepts nonblank whitespace before destinations and within titles', () => {
@@ -57,5 +55,17 @@ describe('CommonMark attachment reference parsing', () => {
 		expect(occurrences.map(reference => reference.path)).toEqual(['one.png', 'two.pdf', 'three.png'])
 		expect(value.slice(occurrences[1].start, occurrences[1].end)).toBe('[two](two.pdf)')
 		expect(findReferenceOccurrences('![bad](image.png (nested (title)))')).toEqual([])
+	})
+
+	it('preserves the link and image spans for a linked image', () => {
+		expect(findReferenceOccurrences('[![](a.png)](https://x)')).toEqual([
+			{ kind: 'markdown', image: false, path: 'https://x', start: 0, end: 23, destinationStart: 13, destinationEnd: 22 },
+			{ kind: 'markdown', image: true, path: 'a.png', start: 1, end: 11, destinationStart: 5, destinationEnd: 10, outerLink: { start: 0, end: 23, labelEnd: 11 } },
+		])
+	})
+
+	it('finds images in link text while skipping escaped markers, invalid images, and the outer title', () => {
+		const value = '[See \\![](escaped.png), ![], ![](folder/), ![](a.png) and ![](b.png)](https://x/ "title ![](hidden.png)")'
+		expect(findReferenceOccurrences(`![](folder/) ${value}`).map(reference => reference.path)).toEqual(['a.png', 'b.png'])
 	})
 })

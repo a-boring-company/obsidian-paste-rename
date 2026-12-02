@@ -16,15 +16,17 @@ interface State {
 
 interface RenameTask {
 	file: TFile
-	name: string
+	stem: string
+	extension: string
 }
 
 type scanFuncType = () => Promise<CachedAttachmentGroup<TFile>[] | null>
-type renameFuncType = (file: TFile, name: string) => Promise<boolean>
+type renameFuncType = (file: TFile, stem: string, extension: string) => Promise<boolean>
 
 export class ImageBatchRenameModal extends Modal {
 	scanFunc: scanFuncType
 	renameFunc: renameFuncType
+	renameExtension: (file: TFile) => Promise<string>
 	onCloseExtra: () => void
 	state: State
 	scanState: BatchScanState = createBatchScanState()
@@ -32,10 +34,11 @@ export class ImageBatchRenameModal extends Modal {
 	renameAllButtonEl: HTMLButtonElement | null = null
 	resultsTbodyEl: HTMLElement | null = null
 
-	constructor(app: App, scanFunc: scanFuncType, renameFunc: renameFuncType, onClose: () => void) {
+	constructor(app: App, scanFunc: scanFuncType, renameFunc: renameFuncType, renameExtension: (file: TFile) => Promise<string>, onClose: () => void) {
 		super(app);
 		this.scanFunc = scanFunc
 		this.renameFunc = renameFunc
+		this.renameExtension = renameExtension
 		this.onCloseExtra = onClose
 
 		this.state = {
@@ -203,7 +206,7 @@ export class ImageBatchRenameModal extends Modal {
 	async renameAll() {
 		debugLog('renameAll', this.state)
 		for (const task of this.state.renameTasks) {
-			if (!await this.renameFunc(task.file, task.name)) break
+			if (!await this.renameFunc(task.file, task.stem, task.extension)) break
 		}
 	}
 
@@ -228,70 +231,65 @@ export class ImageBatchRenameModal extends Modal {
 			const namePatternRegex = new RegExp(state.namePattern, 'g')
 			const extPatternRegex = new RegExp(state.extPattern)
 			const renameTasks: RenameTask[] = []
-			groups.forEach(group => {
+			for (const group of groups) {
 				const file = group.file
 				// match ext (only if extPattern is not empty)
 				if (state.extPattern) {
 					const m0 = extPatternRegex.exec(file.extension)
-					if (!m0) return
+					if (!m0) continue
 				}
 
 				// match stem
 				const stem = file.basename
 				namePatternRegex.lastIndex = 0
 				const m1 = namePatternRegex.exec(stem)
-				if (!m1) return
+				if (!m1) continue
 
-				let renamedName = file.name
-				if (state.nameReplace) {
-					namePatternRegex.lastIndex = 0
-					renamedName = normalizeFilenameStem(stem.replace(namePatternRegex, state.nameReplace))
-					renamedName = `${renamedName}.${file.extension}`
-				}
-				renameTasks.push({
-					file,
-					name: renamedName,
-				})
+				namePatternRegex.lastIndex = 0
+				const renamedStem = normalizeFilenameStem(state.nameReplace ? stem.replace(namePatternRegex, state.nameReplace) : stem)
+				const extension = await this.renameExtension(file)
+				if (!isCurrentBatchScan(this.scanState, token) || !isCurrentBatchScanInput(state, this.state)) return
+				renameTasks.push({ file, stem: renamedStem, extension })
+				const renamedName = extension ? `${renamedStem}.${extension}` : renamedStem
 
 				createElementTree(tbodyEl, {
-				tag: 'tr',
-				children: [
-					{
-						tag: 'td',
-						children: [
-							{
-								tag: 'span',
-								text: file.name,
-							},
-							{
-								tag: 'div',
-								text: file.path,
-								attr: {
-									class: 'file-path',
+					tag: 'tr',
+					children: [
+						{
+							tag: 'td',
+							children: [
+								{
+									tag: 'span',
+									text: file.name,
+								},
+								{
+									tag: 'div',
+									text: file.path,
+									attr: {
+										class: 'file-path',
+									}
 								}
-							}
-						]
-					},
-					{
-						tag: 'td',
-						children: [
-							{
-								tag: 'span',
-								text: renamedName,
-							},
-							{
-								tag: 'div',
-								text: path.join(file.parent.path, renamedName),
-								attr: {
-									class: 'file-path',
+							]
+						},
+						{
+							tag: 'td',
+							children: [
+								{
+									tag: 'span',
+									text: renamedName,
+								},
+								{
+									tag: 'div',
+									text: path.join(file.parent.path, renamedName),
+									attr: {
+										class: 'file-path',
+									}
 								}
-							}
-						]
-					}
-				]
-
+							]
+						}
+					]
 				})
-			})
+			}
 
 			const published = publishBatchScan(this.scanState, renameTasks.length)
 			if (this.renameAllButtonEl) this.renameAllButtonEl.disabled = !published

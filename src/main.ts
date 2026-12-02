@@ -1,7 +1,7 @@
 import {
 	App,
 	Editor,
-  EditorPosition,
+	getLinkpath,
   HeadingCache,
 	MarkdownView,
   Modal,
@@ -15,10 +15,10 @@ import {
 import type { CachedMetadata } from 'obsidian'
 
 import { ImageBatchRenameModal } from './batch';
-import { BatchEditorSession, advanceBatchEditorBaseline, BatchMetadataLedger, batchCommitEditorState, batchDiskContentAllowed, expectedBatchNativeContent, fullDocumentChange, hasBatchEditorOwnership, prepareExactSourceSnapshot, replaceBatchAttachmentContent, replaceBatchFigureContent, rollbackBatchSourceWrite } from './batch-content';
-import { attachmentTargetPathGroups, extractGeneratedDestination } from './attachment-links';
+import { BatchEditorSession, advanceBatchEditorBaseline, BatchMetadataLedger, batchCommitEditorState, batchDiskContentAllowed, expectedBatchNativeContent, fullDocumentChange, hasBatchEditorOwnership, prepareExactSourceSnapshot, replaceBatchAttachmentContent, rollbackBatchSourceWrite } from './batch-content';
 import { relativeAttachmentPath, renameInPlace } from './attachment-path';
-import { AttachmentReferenceState, batchNativeLinkSyncDecision, classifyAttachmentReference, nativeLinkSyncDecision, replaceAttachmentReference } from './attachment-reference';
+import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
+import { batchNativeLinkSyncDecision, replaceAttachmentReferenceWithFigure } from './attachment-reference';
 import { CachedAttachmentGroup, CachedEmbedOccurrence, attachmentTargetDiscovered, cacheEmbedOccurrences, cacheReferenceOccurrences, deriveRetargetDestinations, groupCachedAttachments, mapCachedOccurrencesByTargetPath, retargetCachedOccurrences } from './batch-occurrences';
 import { AttachmentTypeUserSource, chooseAttachmentTypeConfig } from './attachment-type-files';
 import { applyAttachmentTypeSnapshot, commitAttachmentTypeSnapshot, createAttachmentTypePersistence, reconcileAttachmentTypeFailure } from './attachment-type-state';
@@ -31,13 +31,13 @@ import {
 	parseAttachmentTypeConfig,
 	parseAttachmentTypeTextarea,
 } from './attachment-types';
-import { cancelBurst, createBurstCancellation, CreateBurstDecision, ExactBurstMutationStatus, ExactBurstPreparation, isBurstCancelled, orchestrateCreateBurst, summarizeExactSourcePreparationFailure } from './burst';
+import { cancelBurst, createBurstCancellation, ExactBurstMutationStatus, isBurstCancelled, summarizeExactBurstOutcome } from './burst';
 import { isEligibleAttachmentCreate } from './create-eligibility';
-import { BOUNDED_SEARCH_RADIUS, LineEdit, replaceNearCursorInText } from './embed-location';
-import { extractReferencePath } from './embeds';
+import { findReferenceOccurrences, logicalPath } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
-import { markdownDocumentContextBefore } from './markdown-context';
+import { sniffImageExtension } from './image-extension';
+import { applyBatchChoice, createBatchChoiceState } from './batch-state';
 import { extractGeneratedFigurePaths } from './figure-document';
 import { retryBounded } from './retry';
 import { resolveImageOutput } from './settings-compat';
@@ -50,7 +50,6 @@ import {
   debugLog,
   escapeRegExp,
   lockInputMethodComposition,
-  NameObj,
   path,
   sanitizer,
 } from './utils';
@@ -83,23 +82,21 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 }
 
 const PASTED_IMAGE_PREFIX = 'Pasted image '
-const CREATE_BURST_DELAY_MS = 100
 const FIGURE_RETRY_COUNT = 5
 const FIGURE_RETRY_DELAY_MS = 50
 
 interface RenameRequest {
 	file: TFile
 	sourceFile: TFile
-	sourcePath: string
-	cursor: EditorPosition
 	autoRename: boolean
-	generation: number
 }
+
+type PendingRenameRequest = Omit<RenameRequest, 'sourceFile'> & { openNotesAtCreate: TFile[] }
 
 interface RenameTask extends RenameRequest {
 	id: string
-	proposedName: string
 	stem: string
+	extension: string
 	isMeaningful: boolean
 }
 
@@ -107,16 +104,6 @@ interface ModalChoice {
 	action: 'rename' | 'cancel'
 	name?: string
 	applyToRemaining: boolean
-}
-
-interface ReferenceReplacement {
-	matched: boolean
-	edit: LineEdit | null
-}
-
-interface RenameFileResult {
-	success: boolean
-	edit: LineEdit | null
 }
 
 type BatchEditorReadiness = { ready: true } | { detached: true }
@@ -134,19 +121,13 @@ interface BatchSourcePreparationResult {
 	failure: BatchSourcePreparationFailure | null
 }
 
-interface ExactRenameBurstContext {
-	sourceFile: TFile
-	editorSession: BatchEditorSession<Editor, MarkdownView>
-}
-
-
 export default class PasteRenamePlugin extends Plugin {
 	settings: PluginSettings
 	attachmentTypes: AttachmentTypeConfig = DEFAULT_ATTACHMENT_TYPE_CONFIG
 	modals: Modal[] = []
 	excludeExtensionRegex: RegExp
-	pendingRenameRequests: RenameRequest[] = []
-	burstTimer: number | null = null
+	pendingRenameRequests: PendingRenameRequest[] = []
+	readyBursts: RenameRequest[][] = []
 	processingBurst = false
 	cancellation = createBurstCancellation()
 	attachmentTypeWrites = createSerializedWriteQueue(cloneAttachmentTypeConfig)
@@ -157,7 +138,13 @@ export default class PasteRenamePlugin extends Plugin {
 		const generation = this.cancellation.generation
 		this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => {
 			this.metadataLedger.record(file.path, data, cache)
+			this.wakePendingFiles(file, data, cache)
 		}))
+		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
+			if (info.file) this.wakePendingFiles(info.file)
+		}))
+		this.registerEvent(this.app.workspace.on('layout-change', () => this.dropClosedRequests()))
+		this.registerEvent(this.app.workspace.on('file-open', () => this.dropClosedRequests()))
 		this.registerEvent(this.app.vault.on('modify', file => this.metadataLedger.invalidate(file.path)))
 		this.registerEvent(this.app.vault.on('delete', file => this.metadataLedger.invalidate(file.path)))
 		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.metadataLedger.invalidateRename(oldPath, file.path)))
@@ -180,22 +167,13 @@ export default class PasteRenamePlugin extends Plugin {
 				if (isMarkdownFile(file))
 					return
 				if (!this.isEligibleCreate(file)) return
-				const sourceFile = this.getActiveFile()
-				if (!sourceFile) {
-					new Notice('Error: No active file found.')
-					return
-				}
-				const editor = this.getActiveEditor()
-				const cursor = editor?.getCursor() || { line: 0, ch: 0 }
-				debugLog('attachment created', file)
-				this.enqueueRenameRequest({
-					file,
-					sourceFile,
-					sourcePath: sourceFile.path,
-					cursor,
-					autoRename: this.settings.autoRename,
-					generation: this.cancellation.generation,
-				})
+				// Any open note may link the file, so it waits until all notes open now have closed.
+				const openNotesAtCreate = [...new Set(this.app.workspace.getLeavesOfType('markdown')
+					.map(leaf => (leaf.view as MarkdownView).file)
+					.filter((note): note is TFile => note instanceof TFile))]
+				if (!openNotesAtCreate.length) return
+				this.pendingRenameRequests.push({ file, openNotesAtCreate, autoRename: this.settings.autoRename })
+				queueMicrotask(() => openNotesAtCreate.forEach(note => this.wakePendingFiles(note)))
 			})
 		)
 
@@ -241,396 +219,204 @@ export default class PasteRenamePlugin extends Plugin {
 		)
 	}
 
-	enqueueRenameRequest(request: RenameRequest) {
-		this.pendingRenameRequests.push(request)
-		if (this.burstTimer !== null) window.clearTimeout(this.burstTimer)
-		this.burstTimer = window.setTimeout(() => {
-			this.burstTimer = null
-			void this.processPendingBurst()
-		}, CREATE_BURST_DELAY_MS)
+	getOpenMarkdownView(file: TFile): MarkdownView | undefined {
+		const views = this.app.workspace.getLeavesOfType('markdown')
+			.map(leaf => leaf.view as MarkdownView)
+			.filter(view => view.file === file)
+		return views.find(view => view.getMode() === 'source') ?? views[0]
 	}
 
-	async processPendingBurst() {
-		if (this.processingBurst || !this.pendingRenameRequests.length || this.cancellation.cancelled) return
+	dropClosedRequests() {
+		const openNotes = new Set(this.app.workspace.getLeavesOfType('markdown').map(leaf => (leaf.view as MarkdownView).file))
+		const exists = (file: TFile) => this.getExactVaultFile(file.path) === file
+		this.pendingRenameRequests = this.pendingRenameRequests
+			.map(request => ({ ...request, openNotesAtCreate: request.openNotesAtCreate.filter(note => openNotes.has(note)) }))
+			.filter(request => request.openNotesAtCreate.length && exists(request.file))
+		this.readyBursts = this.readyBursts
+			.map(burst => burst.filter(({ file, sourceFile }) => openNotes.has(sourceFile) && exists(file)))
+			.filter(burst => burst.length)
+	}
+
+	createReferences(content: string, cache: CachedMetadata | null): CachedEmbedOccurrence[] {
+		if (cache) return cacheReferenceOccurrences(content, [...(cache.embeds ?? []), ...(cache.links ?? [])])
+		const references = findReferenceOccurrences(content)
+		const occurrences: CachedEmbedOccurrence[] = []
+		let context = emptyMarkdownDocumentContext()
+		let index = 0
+		for (const line of content.matchAll(/[^\n]*(?:\n|$)/g)) {
+			if (index === references.length) break
+			const next = advanceMarkdownDocumentContext(context, line[0].replace(/\r?\n$/, ''))
+			const excluded = context.fence || next.fence || context.frontmatter || next.frontmatter
+			const lineEnd = line.index + line[0].length
+			let inComment = context.comment
+			const tokens = line[0].matchAll(/<!--|-->/g)
+			let token = tokens.next().value
+			for (; index < references.length && references[index].start < lineEnd; index++) {
+				if (excluded) continue
+				const reference = references[index]
+				while (token && line.index + token.index < reference.start) {
+					inComment = token[0] === '<!--'
+					token = tokens.next().value
+				}
+				if (inComment) continue
+				occurrences.push({
+					...reference,
+					link: reference.kind === 'markdown' ? logicalPath(reference.path) : reference.path,
+					original: content.slice(reference.start, reference.end),
+				})
+			}
+			context = next
+		}
+		return occurrences
+	}
+
+	wakePendingFiles(sourceFile: TFile, indexedText?: string, cache?: CachedMetadata) {
+		if (this.cancellation.cancelled || !this.pendingRenameRequests.length) return
+		this.dropClosedRequests()
+		const requests = this.pendingRenameRequests
+		const view = this.getOpenMarkdownView(sourceFile)
+		if (!requests.length || !view) return
+		const inSourceMode = view.getMode() === 'source'
+		const content = inSourceMode ? view.editor.getValue() : indexedText
+		if (content === undefined || (inSourceMode && cache && indexedText !== content)) return
+		const exact = cache ?? this.metadataLedger.exact(sourceFile.path, content)
+		const references = this.createReferences(content, exact)
+		const candidates = exact ? references : references.filter(reference => {
+			const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
+			const prefix = content.slice(lineStart, reference.start)
+			return !/^(?: {4}|\t)/.test(prefix)
+		})
+		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
+		const occurrences = mapCachedOccurrencesByTargetPath(candidates, requests.map(request => request.file.path), resolve)
+		const propertyTargets = new Set(exact?.frontmatterLinks?.map(reference => resolve(reference.link)))
+		const ready = requests.filter(request => occurrences.has(request.file.path) || propertyTargets.has(request.file))
+		if (!ready.length) return
+		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
+		this.readyBursts.push(ready.map(({ file, autoRename }) => ({ file, autoRename, sourceFile })))
+		void this.processPendingBursts()
+	}
+
+	async processPendingBursts() {
+		if (this.processingBurst) return
 		this.processingBurst = true
-		const firstRequest = this.pendingRenameRequests[0]
-		const sharesBurstSource = (request: RenameRequest) => request.generation === firstRequest.generation
-			&& request.sourcePath === firstRequest.sourcePath
-			&& request.sourceFile.path === firstRequest.sourceFile.path
-		const nextSource = this.pendingRenameRequests.findIndex(request => !sharesBurstSource(request))
-		const requests = this.pendingRenameRequests.splice(0, nextSource < 0 ? this.pendingRenameRequests.length : nextSource)
-		const generation = firstRequest.generation
+		const generation = this.cancellation.generation
 		try {
-			await this.processRenameBurst(requests, generation)
+			while (this.readyBursts.length && this.isCurrent(generation)) {
+				const requests = this.readyBursts.shift()!
+				try {
+					await this.processRenameBurst(requests, generation)
+				} catch (error) {
+					console.error('Could not process attachment renames', error)
+					if (this.isCurrent(generation)) new Notice('Could not process attachment renames')
+				}
+			}
 		} finally {
 			this.processingBurst = false
-			if (this.pendingRenameRequests.length && this.isCurrent(generation)) {
-				this.burstTimer = window.setTimeout(() => {
-					this.burstTimer = null
-					void this.processPendingBurst()
-				}, CREATE_BURST_DELAY_MS)
+		}
+	}
+
+	async processRenameBurst(requests: RenameRequest[], generation: number) {
+		const sourceFile = requests[0].sourceFile
+		const view = this.getOpenMarkdownView(sourceFile)
+		if (!view || !this.isCurrent(generation)) return
+		if (view.getMode() === 'source') await view.save()
+		const current = () => this.isCurrent(generation) && Boolean(this.getOpenMarkdownView(sourceFile))
+		const tasks: RenameTask[] = []
+		for (const request of requests) {
+			if (!current()) return
+			tasks.push({
+				...request,
+				...this.generateNewName(sourceFile),
+				extension: await this.renameExtension(request.file),
+				id: String(tasks.length),
+			})
+		}
+		let skipped = 0
+		let renamedButUnsynchronized = 0
+		const completed = new Set<TFile>()
+		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
+		let state = createBatchChoiceState(tasks.map(task => ({ id: task.id, proposedName: task.stem })))
+		burst: while (state.remaining.length && current()) {
+			const task = tasks[Number(state.remaining[0].id)]
+			const choice = task.autoRename && task.isMeaningful
+				? { action: 'rename' as const, applyToRemaining: false }
+				: await this.openRenameModal(task, state.remaining.length > 1, generation)
+			const selected = applyBatchChoice(state, choice.action, choice)
+			state = selected.state
+			for (const decision of selected.decisions) {
+				if (!current()) break burst
+				const { file, extension } = tasks[Number(decision.id)]
+				const oldPath = file.path
+				if (this.getExactVaultFile(oldPath) !== file) {
+					skipped++
+					continue
+				}
+				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, extension, false, current)) {
+					if (file.path === oldPath) skipped++
+					else renamedButUnsynchronized++
+					continue
+				}
+				completed.add(file)
+				if (tasks.length === 1 && current() && !this.settings.disableRenameNotice && file.path !== oldPath) {
+					new Notice(`Renamed ${path.basename(oldPath)} to ${file.name}`)
+				}
 			}
 		}
+		if (this.isCurrent(generation) && this.settings.imageOutput === 'html' && completed.size) {
+			await this.app.vault.process(sourceFile, text => {
+				if (!this.isCurrent(generation)) return text
+				let result = text
+				for (const reference of this.createReferences(text, null).reverse()) {
+					if (!reference.original.startsWith('!')) continue
+					const { outerLink } = reference
+					if (outerLink && (reference.start !== outerLink.start + 1 || reference.end !== outerLink.labelEnd)) continue
+					const { start, end } = outerLink ?? reference
+					const original = text.slice(start, end)
+					if (/[\r\n]/.test(original)) continue
+					const file = resolve(reference.link)
+					if (!file || !completed.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
+					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
+					result = replaceAttachmentReferenceWithFigure(result, { start, end, original }, figure)
+				}
+				return result
+			})
+		}
+		const notice = summarizeExactBurstOutcome(skipped, renamedButUnsynchronized)
+		if (notice && this.isCurrent(generation)) new Notice(notice)
 	}
 
-	async processRenameBurst(requests: RenameRequest[], generation = this.cancellation.generation) {
-		if (!this.isCurrent(generation)) return
-		const tasks: RenameTask[] = requests.map((request, index) => {
-			const generated = this.generateNewName(request.file, request.sourceFile)
-			return { ...request, id: `${index}`, proposedName: generated.newName, stem: generated.stem, isMeaningful: generated.isMeaningful }
-		})
-		await orchestrateCreateBurst(tasks, {
-			prepareExact: () => this.prepareExactRenameBurst(tasks, generation),
-			choose: (task, hasRemaining) => this.openRenameModal(task, hasRemaining, generation),
-			applyBounded: (task, decision, notify) => this.applyRenameDecision(task, decision, generation, notify),
-			applyExact: async (context, task, decision, notify) => {
-				if (decision.action === 'rename') return this.renameBatchAttachmentOutcome(
-					task.file,
-					decision.name,
-					context.sourceFile,
-					context.editorSession,
-					generation,
-					notify,
-					true,
-				)
-				if (this.settings.imageOutput !== 'html' || !isImageExtension(task.file.extension, this.attachmentTypes)) return true
-				const prepared = await this.prepareBatchSourceExact(context.sourceFile, context.editorSession, generation)
-				if (!prepared.snapshot || !this.isCurrent(generation)) return 'not-applied'
-				const occurrences = mapCachedOccurrencesByTargetPath(
-					prepared.snapshot.references,
-					[task.file.path],
-					link => this.app.metadataCache.getFirstLinkpathDest(link, context.sourceFile.path),
-				).get(task.file.path)
-				if (!occurrences?.length || !this.isCurrent(generation)) return 'not-applied'
-				const imageOccurrences = occurrences.filter(occurrence => extractReferencePath(occurrence.original)?.image === true)
-				if (!imageOccurrences.length) return true
-				return this.convertBatchAttachmentToFigure({ ...task, occurrences: imageOccurrences }, context.sourceFile, context.editorSession, generation)
-			},
-			isCurrent: () => this.isCurrent(generation),
-			notify: message => { new Notice(message) },
-		})
-	}
-
-	async prepareExactRenameBurst(tasks: RenameTask[], generation: number): Promise<ExactBurstPreparation<ExactRenameBurstContext>> {
-		const sourcePath = tasks[0]?.sourcePath
-		if (!sourcePath || tasks.some(task => task.sourcePath !== sourcePath || task.sourceFile.path !== sourcePath)) {
-			return { failure: `Skipped ${tasks.length} attachments because their active note changed` }
-		}
-		const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath)
-		if (!(sourceFile instanceof TFile)) {
-			return { failure: `Skipped ${tasks.length} attachments because the active note is unavailable` }
-		}
-		const editorSession = this.getBatchEditorSession(sourceFile)
-		if (!editorSession) {
-			return { failure: `Skipped ${tasks.length} attachments because the active note editor is unavailable` }
-		}
-		const prepared = await this.prepareBatchSourceExact(sourceFile, editorSession, generation)
-		if (!prepared.snapshot || !this.isCurrent(generation)) {
-			return { failure: summarizeExactSourcePreparationFailure(tasks.length, prepared.failure ?? 'synchronize') }
-		}
-		return {
-			context: { sourceFile, editorSession },
-			occurrencesByPath: mapCachedOccurrencesByTargetPath(
-				prepared.snapshot.references,
-				tasks.map(task => task.file.path),
-				link => this.app.metadataCache.getFirstLinkpathDest(link, sourceFile.path),
-			),
-		}
-	}
-
-	async convertBatchAttachmentToFigure(
-		task: RenameTask & { occurrences: readonly CachedEmbedOccurrence[] },
-		sourceFile: TFile,
-		editorSession: BatchEditorSession<Editor, MarkdownView>,
-		generation: number,
-	): Promise<boolean | ExactBurstMutationStatus> {
-		if (!this.isCurrent(generation) || !this.isBatchEditorSessionBound(editorSession, sourceFile)) return false
-		const capturedContent = editorSession.editor.getValue()
-		const replacement = renderFigure({ src: task.file.path, stem: task.file.basename, width: this.settings.imageWidth })
-		const nextContent = replaceBatchFigureContent(capturedContent, replacement, task.file.path, task.occurrences)
-		if (nextContent === null) return false
-		const change = fullDocumentChange(capturedContent, nextContent)
-		if (!change) return true
-		const editorStillCaptured = () => this.isCurrent(generation)
-			&& this.isBatchEditorSessionBound(editorSession, sourceFile)
-			&& editorSession.editor.getValue() === capturedContent
-		let transformedDiskContent: string | null = null
-		const compensate = async (): Promise<boolean> => {
-			if (transformedDiskContent === null || transformedDiskContent === nextContent) return true
-			if (await rollbackBatchSourceWrite(this.app.vault, sourceFile, nextContent, transformedDiskContent)) return true
-			try { return await this.app.vault.read(sourceFile) === transformedDiskContent } catch { return false }
-		}
-		const revertEditorIfCommitted = (): boolean => {
-			if (editorSession.editor.getValue() !== nextContent) return true
-			const revert = fullDocumentChange(nextContent, capturedContent)
-			if (!revert) return true
-			try {
-				editorSession.editor.transaction({ changes: [revert] })
-				return editorSession.editor.getValue() === capturedContent
-			} catch { return false }
-		}
-		const restoreMutation = async () => revertEditorIfCommitted() && await compensate()
-		let writeResult: 'written' | 'conflict' | 'cancelled'
+	async renameExtension(file: TFile): Promise<string> {
+		const current = file.extension
+		const extension = current.toLowerCase()
+		if (extension === 'svg' || !isImageExtension(extension, this.attachmentTypes)) return current
 		try {
-			writeResult = await compareAndWriteVaultText(
-				this.app.vault,
-				sourceFile,
-				content => {
-					transformedDiskContent = content
-					return content === editorSession.baselineContent || content === capturedContent
-				},
-				editorStillCaptured,
-				nextContent,
-			)
+			const detected = sniffImageExtension(await this.app.vault.readBinary(file))
+			if (detected && detected !== extension && !(detected === 'jpeg' && extension === 'jpg')
+				&& isImageExtension(detected, this.attachmentTypes)) return detected
 		} catch (error) {
-			const restored = await restoreMutation()
-			if (this.isCurrent(generation)) {
-				console.error('Could not save synchronized attachment figures', error)
-			}
-			return restored ? false : 'partially-applied'
+			console.error('Could not read attachment format', error)
 		}
-		if (writeResult !== 'written') {
+		return current
+	}
+
+	async renameFile(file: TFile, stem: string, extension: string, notify: boolean, isCurrent: () => boolean): Promise<boolean> {
+		const normalizedStem = normalizeFilenameStem(stem)
+		if (!normalizedStem) {
+			if (notify && isCurrent()) new Notice('Failed to rename attachment: new name is empty')
 			return false
 		}
-		if (!this.isCurrent(generation) || !this.isBatchEditorSessionBound(editorSession, sourceFile)) {
-			return await restoreMutation() ? false : 'partially-applied'
-		}
-		const commitState = batchCommitEditorState(capturedContent, nextContent, editorSession.editor.getValue())
-		if (commitState === 'drifted') return await restoreMutation() ? false : 'partially-applied'
+		const name = extension ? `${normalizedStem}.${extension}` : normalizedStem
+		if (file.name === name) return isCurrent()
+		let newName = name
 		try {
-			if (commitState === 'captured') editorSession.editor.transaction({ changes: [change] })
+			newName = await this.deduplicateNewName(normalizedStem, extension, file)
+			if (!isCurrent()) return false
+			await this.app.fileManager.renameFile(file, renameInPlace(file.path, newName))
 		} catch (error) {
-			const restored = await restoreMutation()
-			if (this.isCurrent(generation)) console.error('Could not reconcile synchronized attachment figures', error)
-			return restored ? false : 'partially-applied'
-		}
-		if (!this.isCurrent(generation)
-			|| !this.isBatchEditorSessionBound(editorSession, sourceFile)
-			|| editorSession.editor.getValue() !== nextContent) {
-			return await restoreMutation() ? false : 'partially-applied'
-		}
-		if (!advanceBatchEditorBaseline(editorSession, sourceFile.path, nextContent, editorSession.view.file?.path, editorSession.view.editor)) {
-			return await restoreMutation() ? false : 'partially-applied'
+			if (notify && isCurrent()) new Notice(`Failed to rename ${newName}: ${error}`)
+			return false
 		}
 		return true
-	}
-
-	async applyRenameDecision(
-		task: RenameTask,
-		decision: CreateBurstDecision,
-		generation = this.cancellation.generation,
-		notify = true,
-	) {
-		if (!this.isCurrent(generation)) return
-		if (decision.action === 'rename') {
-			await this.renameFile(task.file, decision.name, task.sourcePath, true, task.cursor, generation, notify)
-		} else if (this.settings.imageOutput === 'html' && isImageExtension(task.file.extension, this.attachmentTypes)) {
-			await this.replaceAttachmentReference(task.file, task.sourcePath, task.file.path, task.cursor, generation)
-		}
-	}
-
-	async renameFile(
-		file: TFile,
-		inputNewName: string,
-		sourcePath: string,
-		replaceCurrentLine = false,
-		capturedCursor?: EditorPosition,
-		generation = this.cancellation.generation,
-		notify = true,
-	): Promise<RenameFileResult> {
-		const originPath = file.path
-		const suffix = file.extension ? `.${file.extension}` : ''
-		const rawStem = suffix && inputNewName.endsWith(suffix) ? inputNewName.slice(0, -suffix.length) : inputNewName
-		const normalizedStem = normalizeFilenameStem(rawStem)
-		if (!normalizedStem) {
-			if (notify && this.isCurrent(generation)) new Notice('Failed to rename attachment: new name is empty')
-			return { success: false, edit: null }
-		}
-		const normalizedName = suffix ? `${normalizedStem}${suffix}` : normalizedStem
-		const originName = file.name
-		const noOp = originName === normalizedName
-		// deduplicate name
-		const { name: newName } = noOp ? { name: normalizedName } : await this.deduplicateNewName(normalizedName, file)
-		if (!this.isCurrent(generation)) return { success: false, edit: null }
-		debugLog('deduplicated newName:', newName)
-		const oldLinkText = this.app.fileManager.generateMarkdownLink(file, sourcePath)
-		// File system operation: rename the file in its current parent directory.
-		const newPath = renameInPlace(originPath, newName)
-		if (!noOp) {
-			try {
-				if (!this.isCurrent(generation)) return { success: false, edit: null }
-				await this.app.fileManager.renameFile(file, newPath)
-			} catch (err) {
-				if (notify && this.isCurrent(generation)) new Notice(`Failed to rename ${newName}: ${err}`)
-				return { success: false, edit: null }
-			}
-		}
-		if (!this.isCurrent(generation)) return { success: false, edit: null }
-
-		if (!replaceCurrentLine) {
-			return { success: true, edit: null }
-		}
-
-		// in case fileManager.renameFile may not update the internal link in the active file,
-		// we manually replace the current line by manipulating the editor
-
-		const newLinkText = this.app.fileManager.generateMarkdownLink(file, sourcePath)
-		debugLog('replace text', newLinkText)
-		const cursor = capturedCursor || this.getActiveEditor()?.getCursor() || { line: 0, ch: 0 }
-		const targetGroups = attachmentTargetPathGroups(
-			sourcePath,
-			originPath,
-			file.path,
-			oldLinkText,
-			newLinkText,
-		)
-		const diskState = await this.nativeDiskReferenceState(sourcePath, cursor, targetGroups, isImageExtension(file.extension, this.attachmentTypes), generation)
-		if (!this.isCurrent(generation)) return { success: false, edit: null }
-		const result = await this.replaceAttachmentReference(file, sourcePath, originPath, cursor, generation, targetGroups, newLinkText, diskState)
-		if (!this.isCurrent(generation)) return { success: false, edit: null }
-
-		if (notify && !this.settings.disableRenameNotice) {
-			new Notice(`Renamed ${originName} to ${newName}`)
-		}
-		return { success: true, edit: result.edit }
-	}
-
-	referenceStateNearEditor(
-		cursor: EditorPosition,
-		lineCount: number,
-		getLine: (line: number) => string,
-		targetGroups: { old: readonly string[]; current: readonly string[] },
-		image: boolean,
-	): AttachmentReferenceState {
-		let state: AttachmentReferenceState = 'none'
-		replaceNearCursorInText(
-			cursor,
-			lineCount,
-			(content, contentCursor) => {
-				state = classifyAttachmentReference({
-					content,
-					cursor: contentCursor,
-					targetPaths: targetGroups.old,
-					currentTargetPaths: targetGroups.current,
-					image,
-				})
-				return null
-			},
-			getLine,
-		)
-		return state
-	}
-
-	async nativeDiskReferenceState(
-		sourcePath: string,
-		cursor: EditorPosition,
-		targetGroups: { old: readonly string[]; current: readonly string[] },
-		image: boolean,
-		generation: number,
-	): Promise<AttachmentReferenceState | null> {
-		const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath)
-		if (!(sourceFile instanceof TFile)) return null
-		let content: string
-		try {
-			content = await this.app.vault.read(sourceFile)
-		} catch {
-			return null
-		}
-		if (!this.isCurrent(generation)) return null
-		const lines = content.split(/\r?\n/)
-		return this.referenceStateNearEditor(cursor, lines.length, line => lines[line], targetGroups, image)
-	}
-
-	async replaceAttachmentReference(
-		file: TFile,
-		sourcePath: string,
-		previousPath: string,
-		cursor: EditorPosition,
-		generation = this.cancellation.generation,
-		targetGroups = attachmentTargetPathGroups(
-			sourcePath,
-			previousPath,
-			file.path,
-			this.app.fileManager.generateMarkdownLink(file, sourcePath),
-			this.app.fileManager.generateMarkdownLink(file, sourcePath),
-		),
-		newLinkText = this.app.fileManager.generateMarkdownLink(file, sourcePath),
-		nativeLinkSyncState: AttachmentReferenceState | null = 'old',
-	): Promise<ReferenceReplacement> {
-		if (!this.isCurrent(generation)) return { matched: false, edit: null }
-		const canonicalPath = file.path
-		const targetPaths = targetGroups.old
-		const image = isImageExtension(file.extension, this.attachmentTypes)
-		const asFigure = image && this.settings.imageOutput === 'html'
-		const desiredLinkText = image && !newLinkText.startsWith('!') ? `!${newLinkText}` : newLinkText
-		const replacementPath = extractGeneratedDestination(newLinkText) ?? canonicalPath
-		const replacement = asFigure
-			? renderFigure({ src: canonicalPath, stem: file.basename, width: this.settings.imageWidth })
-			: desiredLinkText
-		const figureImageLine = asFigure ? replacement.split('\n')[1] : ''
-		const result = await retryBounded(FIGURE_RETRY_COUNT, async attempt => {
-			if (!this.isCurrent(generation)) return null
-			const liveEditor = this.getActiveEditor()
-			if (!liveEditor || this.getActiveFile()?.path !== sourcePath) return null
-			const lineCount = liveEditor.lineCount()
-			if (nativeLinkSyncState !== 'old') {
-				const editorState = this.referenceStateNearEditor(
-					cursor,
-					lineCount,
-					line => liveEditor.getLine(line),
-					targetGroups,
-					image,
-				)
-				if (nativeLinkSyncDecision(nativeLinkSyncState, editorState) !== 'proceed') {
-					if (attempt + 1 < FIGURE_RETRY_COUNT) {
-						await new Promise(resolve => window.setTimeout(resolve, FIGURE_RETRY_DELAY_MS))
-					}
-					return null
-				}
-			}
-			const anchorLine = Math.max(0, Math.min(cursor.line, lineCount - 1))
-			const firstLine = Math.max(0, anchorLine - BOUNDED_SEARCH_RADIUS)
-			const sliceStartLine = firstLine > 0 ? firstLine - 1 : 0
-			const initialContext = markdownDocumentContextBefore(Array.from({ length: sliceStartLine }, (_, line) => liveEditor.getLine(line)))
-			const edit = replaceNearCursorInText(
-				cursor,
-				lineCount,
-				(content, contentCursor) => replaceAttachmentReference({
-					content,
-					cursor: contentCursor,
-					targetPaths,
-					currentTargetPaths: targetGroups.current,
-					replacement,
-					replacementPath,
-					image,
-					asFigure,
-					figureImageLine,
-					initialContext,
-				}),
-				line => liveEditor.getLine(line),
-			)
-			if (!edit) {
-				if (attempt + 1 < FIGURE_RETRY_COUNT) {
-					await new Promise(resolve => window.setTimeout(resolve, FIGURE_RETRY_DELAY_MS))
-				}
-				return null
-			}
-			if (edit.matched) return { edit: null, matched: true }
-			if (!this.isCurrent(generation)) return null
-			liveEditor.transaction({
-				changes: [{
-					from: { line: edit.line, ch: edit.start },
-					to: { line: edit.endLine, ch: edit.endCh },
-					text: edit.text,
-				}],
-			})
-			return { edit, matched: true }
-		}, () => !this.isCurrent(generation))
-		if (result?.matched) return result
-		if (this.isCurrent(generation)) {
-			new Notice('Could not update attachment embed; keeping the existing content')
-		}
-		return { matched: false, edit: null }
 	}
 
 	openRenameModal(task: RenameTask, hasRemaining: boolean, generation = this.cancellation.generation): Promise<ModalChoice> {
@@ -645,7 +431,7 @@ export default class PasteRenamePlugin extends Plugin {
 				settled = true
 				resolve(choice)
 			}
-			const modal = new ImageRenameModal(this.app, task.file, task.stem, hasRemaining, this.attachmentTypes, finish, () => {
+			const modal = new ImageRenameModal(this.app, task.file, task.stem, task.extension, hasRemaining, this.attachmentTypes, finish, () => {
 				const index = this.modals.indexOf(modal)
 				if (index >= 0) this.modals.splice(index, 1)
 			})
@@ -667,11 +453,17 @@ export default class PasteRenamePlugin extends Plugin {
 			return
 		}
 		const generation = this.cancellation.generation
+		const extensions = new Map<TFile, { mtime: number; extension: Promise<string> }>()
 		const modal = new ImageBatchRenameModal(
 			this.app,
 			() => this.scanBatchAttachments(activeFile, editorSession, generation),
-			async (file: TFile, name: string) => {
-				return this.renameBatchAttachment(file, name, activeFile, editorSession, generation)
+			(file, stem, extension) => this.renameBatchAttachment(file, stem, activeFile, editorSession, generation, extension),
+			file => {
+				const cached = extensions.get(file)
+				if (cached?.mtime === file.stat.mtime) return cached.extension
+				const extension = this.renameExtension(file)
+				extensions.set(file, { mtime: file.stat.mtime, extension })
+				return extension
 			},
 			() => {
 				const index = this.modals.indexOf(modal)
@@ -699,18 +491,18 @@ export default class PasteRenamePlugin extends Plugin {
 		for (const group of groups) {
 			if (!this.isCurrent(generation)) return
 			const file = group.file
-			if (!isImageExtension(file.extension, this.attachmentTypes)) return
+			if (!isImageExtension(file.extension, this.attachmentTypes)) continue
 
 			// rename
-			const { newName, isMeaningful }= this.generateNewName(file, activeFile)
-			debugLog('generated newName:', newName, isMeaningful)
+			const { stem, isMeaningful } = this.generateNewName(activeFile)
+			debugLog('generated stem:', stem, isMeaningful)
 			if (!isMeaningful) {
 				if (!this.isCurrent(generation)) return
 				new Notice('Failed to batch rename images: the generated name is not meaningful')
 				break;
 			}
 
-			if (!await this.renameBatchAttachment(file, newName, activeFile, editorSession, generation)) return
+			if (!await this.renameBatchAttachment(file, stem, activeFile, editorSession, generation)) return
 		}
 	}
 
@@ -718,13 +510,12 @@ export default class PasteRenamePlugin extends Plugin {
 		sourceFile: TFile,
 		session: BatchEditorSession<Editor, MarkdownView>,
 		generation: number,
-		notify = true,
 	): Promise<BatchSourceSnapshot | null> {
 		const prepared = await this.prepareBatchSourceExact(sourceFile, session, generation)
 		if (prepared.snapshot || !this.isCurrent(generation)) return prepared.snapshot
-		if (notify && prepared.failure === 'capture') new Notice('Could not capture the active note editor')
-		else if (notify && prepared.failure === 'read') new Notice('Could not read the active note before batch rename')
-		else if (notify && (prepared.failure === 'synchronize' || prepared.failure === 'rollback')) new Notice('Could not synchronize the active note before batch rename')
+		if (prepared.failure === 'capture') new Notice('Could not capture the active note editor')
+		else if (prepared.failure === 'read') new Notice('Could not read the active note before batch rename')
+		else if (prepared.failure === 'synchronize' || prepared.failure === 'rollback') new Notice('Could not synchronize the active note before batch rename')
 		return null
 	}
 
@@ -805,18 +596,19 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async renameBatchAttachmentOutcome(
 		file: TFile,
-		newName: string,
+		stem: string,
 		sourceFile: TFile,
 		editorSession: BatchEditorSession<Editor, MarkdownView>,
 		generation = this.cancellation.generation,
-		notify = true,
-		exactReferences = false,
+		extension?: string,
 	): Promise<ExactBurstMutationStatus> {
-		const prepared = await this.prepareBatchSource(sourceFile, editorSession, generation, notify)
+		const finalExtension = extension ?? await this.renameExtension(file)
+		if (!this.isCurrent(generation)) return 'not-applied'
+		const prepared = await this.prepareBatchSource(sourceFile, editorSession, generation)
 		if (!prepared || !this.isCurrent(generation)) return 'not-applied'
 		const freshGroups = groupCachedAttachments<TFile>(
 			prepared.content,
-			exactReferences ? prepared.references : prepared.embeds,
+			prepared.embeds,
 			link => this.app.metadataCache.getFirstLinkpathDest(link, sourceFile.path),
 		).filter(group => isEligibleAttachmentExtension(group.file.extension, this.attachmentTypes))
 		const generatedPaths = extractGeneratedFigurePaths(prepared.content).filter(link => {
@@ -829,49 +621,28 @@ export default class PasteRenamePlugin extends Plugin {
 			file.path,
 			link => this.getExactVaultFile(link),
 		)) {
-			if (notify && this.isCurrent(generation)) new Notice(`Could not revalidate ${file.name} in the active note`)
+			if (this.isCurrent(generation)) new Notice(`Could not revalidate ${file.name} in the active note`)
 			return 'not-applied'
 		}
 		const oldOccurrences = prepared.references.filter(occurrence =>
 			this.app.metadataCache.getFirstLinkpathDest(occurrence.link, sourceFile.path)?.path === file.path)
 		const oldPath = file.path
 		const oldStem = file.basename
-		const renameResult = await this.renameFile(file, newName, sourceFile.path, false, undefined, generation, notify)
-		if (!renameResult.success) return file.path === oldPath ? 'not-applied' : 'renamed-but-unsynchronized'
+		const renamedFile = await this.renameFile(file, stem, finalExtension, true, () => this.isCurrent(generation))
+		if (!renamedFile) return file.path === oldPath ? 'not-applied' : 'renamed-but-unsynchronized'
 		if (!this.isCurrent(generation)) return 'renamed-but-unsynchronized'
-		const figureReplacement = exactReferences
-			&& this.settings.imageOutput === 'html'
-			&& isImageExtension(file.extension, this.attachmentTypes)
-			&& oldOccurrences.some(occurrence => extractReferencePath(occurrence.original)?.image === true)
-			? renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-			: undefined
-		if (file.path === oldPath && !figureReplacement) return 'success'
-		const renamed = file.path !== oldPath
-		const synchronizationFailure = (mayHaveApplied = false): ExactBurstMutationStatus => {
-			const status = renamed ? 'renamed-but-unsynchronized' : mayHaveApplied ? 'partially-applied' : 'not-applied'
-			if (notify && this.isCurrent(generation)) {
-				const message = status === 'renamed-but-unsynchronized'
-					? `Renamed ${file.name}, but references could not be synchronized`
-					: status === 'partially-applied'
-						? `Changed ${file.name}, but references could not be synchronized`
-						: `Could not apply the requested change to ${file.name}`
-				new Notice(message)
-			}
-			return status
+		if (file.path === oldPath) return 'success'
+		const synchronizationFailure = (): ExactBurstMutationStatus => {
+			if (this.isCurrent(generation)) new Notice(`Renamed ${file.name}, but references could not be synchronized`)
+			return 'renamed-but-unsynchronized'
 		}
-		const newLinkText = this.app.fileManager.generateMarkdownLink(file, sourceFile.path)
-		const wikiDestination = this.app.metadataCache.fileToLinktext(file, sourceFile.path, false)
-		const markdownFallback = wikiDestination === file.name || wikiDestination === file.basename
-			? file.name
-			: relativeAttachmentPath(sourceFile.path, file.path)
-		const currentOccurrences = retargetCachedOccurrences(oldOccurrences, deriveRetargetDestinations(wikiDestination, newLinkText, markdownFallback))
+		const currentOccurrences = this.retargetReferences(file, sourceFile, oldOccurrences)
 		const expectedNativeContent = expectedBatchNativeContent(prepared.content, oldOccurrences, currentOccurrences)
 		const readiness = await this.waitForBatchEditorContent(editorSession, sourceFile, prepared.content, expectedNativeContent, oldOccurrences.length > 0, generation)
 		if (!this.isCurrent(generation)) return synchronizationFailure()
 		if (readiness === null) return synchronizationFailure()
 		if ('detached' in readiness) {
 			let contentRejected = false
-			let contentChanged = false
 			let processResult: 'written' | 'cancelled'
 			try {
 				processResult = await processVaultText(this.app.vault, sourceFile, content => {
@@ -887,23 +658,17 @@ export default class PasteRenamePlugin extends Plugin {
 						file.basename,
 						oldOccurrences,
 						currentOccurrences,
-						figureReplacement,
 					)
-					if (nextContent === null) {
-						contentRejected = true
-						return content
-					}
-					contentChanged = nextContent !== content
 					return nextContent
 				}, () => this.isCurrent(generation))
 			} catch (error) {
 				if (this.isCurrent(generation)) {
 					console.error('Could not save synchronized attachment references', error)
 				}
-				return synchronizationFailure(contentChanged)
+				return synchronizationFailure()
 			}
 			if (processResult === 'cancelled' || contentRejected) return synchronizationFailure()
-			return this.isCurrent(generation) ? 'success' : synchronizationFailure(contentChanged)
+			return this.isCurrent(generation) ? 'success' : synchronizationFailure()
 		}
 		if (!this.isCurrent(generation) || !this.isBatchEditorSessionBound(editorSession, sourceFile)) return synchronizationFailure()
 		const capturedContent = editorSession.editor.getValue()
@@ -916,9 +681,7 @@ export default class PasteRenamePlugin extends Plugin {
 			file.basename,
 			oldOccurrences,
 			currentOccurrences,
-			figureReplacement,
 		)
-		if (capturedNextContent === null) return synchronizationFailure()
 		const contentChanged = capturedNextContent !== capturedContent
 		const capturedChange = fullDocumentChange(capturedContent, capturedNextContent)
 		let writeResult: 'written' | 'conflict' | 'cancelled'
@@ -959,14 +722,14 @@ export default class PasteRenamePlugin extends Plugin {
 				},
 			)
 		} catch (error) {
-			const restored = await restoreLiveMutation()
+			await restoreLiveMutation()
 			if (this.isCurrent(generation)) {
 				console.error('Could not save synchronized attachment references', error)
 			}
-			return synchronizationFailure(liveMutationStarted && !restored)
+			return synchronizationFailure()
 		}
 		if (writeResult === 'cancelled' || writeResult === 'conflict') return synchronizationFailure()
-		if (!this.isBatchEditorSessionBound(editorSession, sourceFile)) return synchronizationFailure(contentChanged)
+		if (!this.isBatchEditorSessionBound(editorSession, sourceFile)) return synchronizationFailure()
 		const latestContent = editorSession.editor.getValue()
 		const commitState = batchCommitEditorState(capturedContent, capturedNextContent, latestContent)
 		if (commitState === 'captured') {
@@ -974,17 +737,27 @@ export default class PasteRenamePlugin extends Plugin {
 		}
 		return advanceBatchEditorBaseline(editorSession, sourceFile.path, capturedNextContent, editorSession.view.file?.path, editorSession.view.editor)
 			? 'success'
-			: synchronizationFailure(contentChanged)
+			: synchronizationFailure()
+	}
+
+	retargetReferences(file: TFile, sourceFile: TFile, occurrences: readonly CachedEmbedOccurrence[]) {
+		const newLinkText = this.app.fileManager.generateMarkdownLink(file, sourceFile.path)
+		const wikiDestination = this.app.metadataCache.fileToLinktext(file, sourceFile.path, false)
+		const markdownFallback = wikiDestination === file.name || wikiDestination === file.basename
+			? file.name
+			: relativeAttachmentPath(sourceFile.path, file.path)
+		return retargetCachedOccurrences(occurrences, deriveRetargetDestinations(wikiDestination, newLinkText, markdownFallback))
 	}
 
 	async renameBatchAttachment(
 		file: TFile,
-		newName: string,
+		stem: string,
 		sourceFile: TFile,
 		editorSession: BatchEditorSession<Editor, MarkdownView>,
 		generation = this.cancellation.generation,
+		extension?: string,
 	): Promise<boolean> {
-		return (await this.renameBatchAttachmentOutcome(file, newName, sourceFile, editorSession, generation, true)) === 'success'
+		return (await this.renameBatchAttachmentOutcome(file, stem, sourceFile, editorSession, generation, extension)) === 'success'
 	}
 
 	async waitForBatchEditorContent(
@@ -1020,8 +793,7 @@ export default class PasteRenamePlugin extends Plugin {
 		return ready
 	}
 
-	// returns a new name for the input file, with extension
-	generateNewName(file: TFile, activeFile: TFile) {
+	generateNewName(activeFile: TFile) {
 		let imageNameKey = ''
 		let firstHeading = ''
 		let frontmatter
@@ -1047,32 +819,26 @@ export default class PasteRenamePlugin extends Plugin {
 
 		return {
 			stem,
-			newName: `${stem}.${file.extension}`,
 			isMeaningful: stem !== '',
 		}
 	}
 
-	// newName: foo.ext
-	async deduplicateNewName(newName: string, file: TFile): Promise<NameObj> {
-		// list files in dir
-		const dir = file.parent.path
-		const listed = await this.app.vault.adapter.list(dir)
-		debugLog('sibling files', listed)
-
-		// parse newName
-		const newNameExt = path.extension(newName),
-			newNameStem = newName.slice(0, newName.length - newNameExt.length - 1),
-			newNameStemEscaped = escapeRegExp(newNameStem),
-			delimiter = this.settings.dupNumberDelimiter,
-			delimiterEscaped = escapeRegExp(delimiter)
+	async deduplicateNewName(stem: string, extension: string, file: TFile): Promise<string> {
+		const listed = await this.app.vault.adapter.list(file.parent.path)
+		const suffix = extension ? `.${extension}` : ''
+		const newName = stem + suffix
+		const stemEscaped = escapeRegExp(stem)
+		const suffixEscaped = escapeRegExp(suffix)
+		const delimiter = this.settings.dupNumberDelimiter
+		const delimiterEscaped = escapeRegExp(delimiter)
 
 		let dupNameRegex
 		if (this.settings.dupNumberAtStart) {
 			dupNameRegex = new RegExp(
-				`^(?<number>\\d+)${delimiterEscaped}(?<name>${newNameStemEscaped})\\.${newNameExt}$`)
+				`^(?<number>\\d+)${delimiterEscaped}${stemEscaped}${suffixEscaped}$`)
 		} else {
 			dupNameRegex = new RegExp(
-				`^(?<name>${newNameStemEscaped})${delimiterEscaped}(?<number>\\d+)\\.${newNameExt}$`)
+				`^${stemEscaped}${delimiterEscaped}(?<number>\\d+)${suffixEscaped}$`)
 		}
 		debugLog('dupNameRegex', dupNameRegex)
 
@@ -1092,22 +858,11 @@ export default class PasteRenamePlugin extends Plugin {
 			dupNameNumbers.push(parseInt(m.groups.number))
 		}
 
-		if (isNewNameExist || this.settings.dupNumberAlways) {
-			// get max number
-			const newNumber = dupNameNumbers.length > 0 ? Math.max(...dupNameNumbers) + 1 : 1
-			// change newName
-			if (this.settings.dupNumberAtStart) {
-				newName = `${newNumber}${delimiter}${newNameStem}.${newNameExt}`
-			} else {
-				newName = `${newNameStem}${delimiter}${newNumber}.${newNameExt}`
-			}
-		}
-
-		return {
-			name: newName,
-			stem: newName.slice(0, newName.length - newNameExt.length - 1),
-			extension: newNameExt,
-		}
+		if (!isNewNameExist && !this.settings.dupNumberAlways) return newName
+		const newNumber = dupNameNumbers.length > 0 ? Math.max(...dupNameNumbers) + 1 : 1
+		return this.settings.dupNumberAtStart
+			? `${newNumber}${delimiter}${stem}${suffix}`
+			: `${stem}${delimiter}${newNumber}${suffix}`
 	}
 
 	getActiveFile() {
@@ -1127,10 +882,6 @@ export default class PasteRenamePlugin extends Plugin {
 	isBatchEditorSessionBound(session: BatchEditorSession<Editor, MarkdownView>, sourceFile: TFile): boolean {
 		return hasBatchEditorOwnership(session, sourceFile.path, session.view.file?.path, session.view.editor)
 	}
-	getActiveEditor() {
-		const view = this.app.workspace.getActiveViewOfType(MarkdownView)
-		return view?.editor
-	}
 
 	isCurrent(generation: number): boolean {
 		return !isBurstCancelled(this.cancellation, generation)
@@ -1139,8 +890,7 @@ export default class PasteRenamePlugin extends Plugin {
 	onunload() {
 		cancelBurst(this.cancellation)
 		this.metadataLedger.clear()
-		if (this.burstTimer !== null) window.clearTimeout(this.burstTimer)
-		this.burstTimer = null
+		this.readyBursts = []
 		this.pendingRenameRequests = []
 		const modals = this.modals.slice()
 		this.modals = []
@@ -1277,6 +1027,7 @@ function isMarkdownFile(file: TAbstractFile): boolean {
 class ImageRenameModal extends Modal {
 	src: TFile
 	stem: string
+	extension: string
 	hasRemaining: boolean
 	attachmentTypes: AttachmentTypeConfig
 	finish: (choice: ModalChoice) => void
@@ -1284,10 +1035,11 @@ class ImageRenameModal extends Modal {
 	settled = false
 	applyToRemaining = false
 
-	constructor(app: App, src: TFile, stem: string, hasRemaining: boolean, attachmentTypes: AttachmentTypeConfig, finish: (choice: ModalChoice) => void, onClose: () => void) {
+	constructor(app: App, src: TFile, stem: string, extension: string, hasRemaining: boolean, attachmentTypes: AttachmentTypeConfig, finish: (choice: ModalChoice) => void, onClose: () => void) {
 		super(app)
 		this.src = src
 		this.stem = stem
+		this.extension = extension
 		this.hasRemaining = hasRemaining
 		this.attachmentTypes = attachmentTypes
 		this.finish = finish
@@ -1305,7 +1057,7 @@ class ImageRenameModal extends Modal {
 		}
 
 		let stem = this.stem
-		const ext = this.src.extension
+		const ext = this.extension
 		const getNewName = (stem: string) => ext ? `${stem}.${ext}` : stem
 		const getNewPath = (stem: string) => path.join(this.src.parent.path, getNewName(stem))
 
@@ -1351,7 +1103,7 @@ class ImageRenameModal extends Modal {
 				return
 			}
 			this.settled = true
-			this.finish({ action, name: action === 'rename' ? getNewName(stem) : undefined, applyToRemaining: this.applyToRemaining })
+			this.finish({ action, name: action === 'rename' ? stem : undefined, applyToRemaining: this.applyToRemaining })
 			this.close()
 		}
 

@@ -5,6 +5,7 @@ interface EmbedPath {
 
 export interface ReferencePath extends EmbedPath {
 	image: boolean
+	outerLink?: { start: number; end: number; labelEnd: number }
 	start: number
 	end: number
 	destinationStart: number
@@ -141,6 +142,7 @@ function parseReferenceAt(value: string, start: number): ReferencePath | null {
 		const close = value.indexOf(']]', open + 2)
 		if (close < 0) return null
 		const rawPath = value.slice(open + 2, close)
+		if (/[\r\n]/.test(rawPath)) return null
 		const separator = rawPath.indexOf('|')
 		const path = (separator < 0 ? rawPath : rawPath.slice(0, separator)).trim()
 		if (!path) return null
@@ -174,8 +176,31 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 	const occurrences: ReferencePath[] = []
 	for (let index = 0; index < value.length; index++) {
 		const reference = parseReferenceAt(value, index)
-		if (reference && hasFilename(reference.path)) {
-			occurrences.push(reference)
+		if (!reference) continue
+		const markdownLink = reference.kind === 'markdown' && !reference.image
+		const hasPath = hasFilename(reference.path)
+		if (hasPath) occurrences.push(reference)
+		if (markdownLink) {
+			const labelStart = index + 1
+			const labelEnd = findDelimitedEnd(value, index, '[', ']')
+			const label = value.slice(labelStart, labelEnd)
+			for (let offset = 0; offset < label.length; offset++) {
+				if (label[offset] === '\\') {
+					offset++
+					continue
+				}
+				if (label[offset] !== '!') continue
+				const embed = parseReferenceAt(label, offset)
+				if (!embed || !hasFilename(embed.path)) continue
+				occurrences.push({
+					...embed, outerLink: { start: reference.start, end: reference.end, labelEnd },
+					start: labelStart + embed.start, end: labelStart + embed.end,
+					destinationStart: labelStart + embed.destinationStart, destinationEnd: labelStart + embed.destinationEnd,
+				})
+				offset = embed.end - 1
+			}
+		}
+		if (markdownLink || hasPath) {
 			index = reference.end - 1
 		}
 	}
@@ -184,7 +209,8 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 
 function decodePath(path: string): string {
 	try {
-		return decodeURIComponent(path)
+		// Match Obsidian's link index, which keeps escaped reserved characters such as %2F.
+		return decodeURI(path)
 	} catch {
 		return path
 	}
@@ -194,12 +220,8 @@ function unescapeMarkdownPunctuation(path: string): string {
 	return path.replace(/\\([!"#$%&'()*+,./:;<=>?@[\\\]^_`{|}~-])/g, '$1')
 }
 
-function logicalPath(path: string): string {
+export function logicalPath(path: string): string {
 	return decodePath(unescapeMarkdownPunctuation(path))
-}
-
-export function pathsEqual(actual: string, expected: string): boolean {
-	return logicalPath(actual) === logicalPath(expected)
 }
 
 function hasFilename(path: string): boolean {
