@@ -1111,6 +1111,22 @@ it('renames only embedded files present in the index after saving the Source vie
 	expect(files.map(file => file.path)).toEqual(['assets/source.png', 'assets/code.png', 'assets/indented.png', 'assets/unindexed.png'])
 })
 
+it('makes an overlapping batch scan wait for the first save to be indexed', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const { files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand('batch-rename-all-images')
+	await settle()
+	events.runCommand('batch-rename-all-images')
+	await settle()
+	expect(file.path).toBe('assets/old.png')
+	events.index(content)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+})
+
 it('stops a batch quietly when unloaded while waiting for the saved note to be indexed', async () => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })

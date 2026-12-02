@@ -1,5 +1,4 @@
 import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context'
-import type { CachedEmbedOccurrence } from './batch-occurrences'
 
 function isInsideExcludedContext(content: string, position: number): boolean {
 	const lines = content.slice(0, position).split(/\r?\n/)
@@ -25,7 +24,7 @@ function figureBoundarySuffix(after: string, fallbackLineEnding: string): string
 
 export function replaceAttachmentReferenceWithFigure(
 	content: string,
-	candidate: Pick<CachedEmbedOccurrence, 'start' | 'end' | 'original'>,
+	candidate: { start: number; end: number; original: string },
 	figure: string,
 ): string {
 	const { start, end, original } = candidate

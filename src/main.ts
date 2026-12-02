@@ -5,7 +5,6 @@ import { addDevelopmentRibbon, ImageBatchRenameModal } from './batch';
 import { renameInPlace } from './attachment-path';
 import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
 import { replaceAttachmentReferenceWithFigure } from './attachment-reference';
-import { CachedEmbedOccurrence, cacheReferenceOccurrences } from './batch-occurrences'
 import { deduplicateNewName, generateNewName } from './naming'
 import { ImageRenameModal, ModalChoice } from './rename-modal'
 import { SettingTab } from './settings-tab'
@@ -19,7 +18,7 @@ import {
 	isImageExtension,
 } from './attachment-types';
 import { isEligibleAttachmentCreate } from './create-eligibility';
-import { findReferenceOccurrences, logicalPath } from './embeds';
+import { findReferenceOccurrences, logicalPath, type ReferencePath } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
@@ -81,7 +80,8 @@ export default class PasteRenamePlugin extends Plugin {
 	excludePatternError: string | null = null
 	pendingRenameRequests: PendingRenameRequest[] = []
 	readyBursts: RenameBurst[] = []
-	indexWaiters = new Map<TFile, () => void>()
+	indexWaits = new Map<TFile, Promise<void>>()
+	indexResolvers = new Map<TFile, () => void>()
 	processingBurst = false
 	unloaded = false
 	attachmentTypeWrites = createSerializedWriteQueue(cloneAttachmentTypeConfig)
@@ -89,7 +89,7 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async onload() {
 		this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => {
-			this.indexWaiters.get(file)?.()
+			this.indexResolvers.get(file)?.()
 			this.wakePendingFiles(file, data, cache)
 		}))
 		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
@@ -178,10 +178,9 @@ export default class PasteRenamePlugin extends Plugin {
 			.filter(burst => burst.requests.length)
 	}
 
-	createReferences(content: string, cache: CachedMetadata | null): CachedEmbedOccurrence[] {
-		if (cache) return cacheReferenceOccurrences(content, [...(cache.embeds ?? []), ...(cache.links ?? [])])
+	createReferences(content: string): Array<ReferencePath & { link: string; original: string }> {
 		const references = findReferenceOccurrences(content)
-		const occurrences: CachedEmbedOccurrence[] = []
+		const occurrences: Array<ReferencePath & { link: string; original: string }> = []
 		let context = emptyMarkdownDocumentContext()
 		let index = 0
 		for (const line of content.matchAll(/[^\n]*(?:\n|$)/g)) {
@@ -220,16 +219,14 @@ export default class PasteRenamePlugin extends Plugin {
 		const inSourceMode = view.getMode() === 'source'
 		const content = inSourceMode ? view.editor.getValue() : indexedText ?? view.getViewData()
 		if (inSourceMode && cache && indexedText !== content) return
-		const exact = cache ?? null
-		// Reading view has no live edits, so only the index decides; the text scan serves Source edits awaiting indexing.
-		const references = inSourceMode || exact ? this.createReferences(content, exact) : []
-		const candidates = exact ? references : references.filter(reference => {
-			const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
-			const prefix = content.slice(lineStart, reference.start)
-			return !/^(?: {4}|\t)/.test(prefix)
-		})
-		const targets = this.indexedTargets(sourceFile, content, exact)
-		for (const reference of candidates) targets.add(this.resolveAttachment(sourceFile, reference.link))
+		const targets = this.indexedTargets(sourceFile, content, cache ?? null)
+		// The index decides, except for Source edits that Obsidian has not indexed yet, which only the live text shows.
+		if (inSourceMode && !cache) {
+			for (const reference of this.createReferences(content)) {
+				const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
+				if (!/^(?: {4}|\t)/.test(content.slice(lineStart, reference.start))) targets.add(this.resolveAttachment(sourceFile, reference.link))
+			}
+		}
 		const ready = requests.filter(request => targets.has(request.file))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
@@ -335,7 +332,7 @@ export default class PasteRenamePlugin extends Plugin {
 					}
 				}
 				if (!this.unloaded && this.settings.imageOutput === 'html') {
-					for (const reference of this.createReferences(result, null).reverse()) {
+					for (const reference of this.createReferences(result).reverse()) {
 						if (!reference.original.startsWith('!')) continue
 						const { outerLink } = reference
 						if (outerLink && (reference.start !== outerLink.start + 1 || reference.end !== outerLink.labelEnd)) continue
@@ -454,13 +451,16 @@ export default class PasteRenamePlugin extends Plugin {
 		try {
 			if (view.getMode() === 'source') {
 				// The index lags a save, so when the save changes the note, wait for Obsidian to index the saved text.
-				const indexed = view.editor.getValue() === await this.app.vault.cachedRead(sourceFile) ? null
-					: new Promise<void>(resolve => this.indexWaiters.set(sourceFile, () => {
-						this.indexWaiters.delete(sourceFile)
+				if (!this.indexWaits.has(sourceFile) && view.editor.getValue() !== await this.app.vault.cachedRead(sourceFile)) {
+					this.indexWaits.set(sourceFile, new Promise<void>(resolve => this.indexResolvers.set(sourceFile, () => {
+						this.indexWaits.delete(sourceFile)
+						this.indexResolvers.delete(sourceFile)
 						resolve()
-					}))
+					})))
+				}
 				await view.save()
-				await indexed
+				// Overlapping scans share the wait, so a later scan cannot read the index before the first save is indexed.
+				await this.indexWaits.get(sourceFile)
 			}
 		} catch (error) {
 			console.error('Could not save the active note before batch rename', error)
@@ -518,7 +518,7 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 	onunload() {
 		this.unloaded = true
-		for (const resolve of [...this.indexWaiters.values()]) resolve()
+		for (const resolve of [...this.indexResolvers.values()]) resolve()
 		this.readyBursts = []
 		this.pendingRenameRequests = []
 		const modals = this.modals.slice()

@@ -10,6 +10,7 @@ it.each([
 	[42, '42'],
 	[true, 'true'],
 	['Cover', 'Cover'],
+	[['Cover'], 'Cover'],
 	[{ label: 'ignored' }, ''],
 ])('generates a filename from template fields with imageNameKey %j', (imageNameKey, expected) => {
 	vi.stubGlobal('window', { moment: () => ({ format: () => '20261203' }) })

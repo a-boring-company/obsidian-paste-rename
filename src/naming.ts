@@ -1,7 +1,7 @@
 import type { App, HeadingCache, TFile } from 'obsidian'
 import type { PluginSettings } from './main'
 import { normalizeFilenameStem } from './filename'
-import { renderTemplate } from './template'
+import { frontmatterText, renderTemplate } from './template'
 import { escapeRegExp } from './utils'
 
 export function generateNewName(app: App, settings: PluginSettings, activeFile: TFile) {
@@ -11,8 +11,7 @@ export function generateNewName(app: App, settings: PluginSettings, activeFile: 
 	const fileCache = app.metadataCache.getFileCache(activeFile)
 	if (fileCache) {
 		frontmatter = fileCache.frontmatter
-		const key: unknown = frontmatter?.imageNameKey
-		if (key && (typeof key === 'string' || typeof key === 'number' || typeof key === 'boolean')) imageNameKey = String(key)
+		imageNameKey = frontmatterText(frontmatter?.imageNameKey)
 		firstHeading = getFirstHeading(fileCache.headings)
 	}
 
