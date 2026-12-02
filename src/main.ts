@@ -16,6 +16,7 @@ import type { CachedMetadata } from 'obsidian'
 import { ImageBatchRenameModal } from './batch';
 import { BatchEditorSession, advanceBatchEditorBaseline, BatchMetadataLedger, batchCommitEditorState, batchDiskContentAllowed, expectedBatchNativeContent, fullDocumentChange, hasBatchEditorOwnership, prepareExactSourceSnapshot, replaceBatchAttachmentContent, rollbackBatchSourceWrite } from './batch-content';
 import { relativeAttachmentPath, renameInPlace } from './attachment-path';
+import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
 import { batchNativeLinkSyncDecision, isInsideExcludedContext, replaceCachedAttachmentReferences } from './attachment-reference';
 import { CachedAttachmentGroup, CachedEmbedOccurrence, attachmentTargetDiscovered, cacheEmbedOccurrences, cacheReferenceOccurrences, deriveRetargetDestinations, groupCachedAttachments, mapCachedOccurrencesByTargetPath, retargetCachedOccurrences } from './batch-occurrences';
 import { AttachmentTypeUserSource, chooseAttachmentTypeConfig } from './attachment-type-files';
@@ -89,6 +90,8 @@ interface RenameRequest {
 	autoRename: boolean
 }
 
+type PendingRenameRequest = Omit<RenameRequest, 'sourceFile'> & { activeFileAtCreate: TFile }
+
 interface RenameTask extends RenameRequest {
 	id: string
 	stem: string
@@ -122,7 +125,7 @@ export default class PasteRenamePlugin extends Plugin {
 	attachmentTypes: AttachmentTypeConfig = DEFAULT_ATTACHMENT_TYPE_CONFIG
 	modals: Modal[] = []
 	excludeExtensionRegex: RegExp
-	pendingRenameRequests: RenameRequest[] = []
+	pendingRenameRequests: PendingRenameRequest[] = []
 	readyBursts: RenameRequest[][] = []
 	processingBurst = false
 	cancellation = createBurstCancellation()
@@ -165,7 +168,7 @@ export default class PasteRenamePlugin extends Plugin {
 				if (!this.isEligibleCreate(file)) return
 				const sourceFile = this.getActiveFile()
 				if (!sourceFile) return
-				this.pendingRenameRequests.push({ file, sourceFile, autoRename: this.settings.autoRename })
+				this.pendingRenameRequests.push({ file, activeFileAtCreate: sourceFile, autoRename: this.settings.autoRename })
 				queueMicrotask(() => this.wakePendingFiles(sourceFile))
 			})
 		)
@@ -219,17 +222,34 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	dropClosedRequests() {
-		const isOpen = (request: RenameRequest) =>
-			this.getOpenMarkdownView(request.sourceFile) && this.getExactVaultFile(request.file.path) === request.file
-		this.pendingRenameRequests = this.pendingRenameRequests.filter(isOpen)
-		this.readyBursts = this.readyBursts.map(burst => burst.filter(isOpen)).filter(burst => burst.length)
+		const isOpen = (file: TFile, sourceFile: TFile) =>
+			this.getOpenMarkdownView(sourceFile) && this.getExactVaultFile(file.path) === file
+		this.pendingRenameRequests = this.pendingRenameRequests.filter(({ file, activeFileAtCreate }) => isOpen(file, activeFileAtCreate))
+		this.readyBursts = this.readyBursts
+			.map(burst => burst.filter(({ file, sourceFile }) => isOpen(file, sourceFile)))
+			.filter(burst => burst.length)
 	}
 
 	createReferences(content: string, cache: CachedMetadata | null): CachedEmbedOccurrence[] {
 		if (cache) return cacheReferenceOccurrences(content, [...(cache.embeds ?? []), ...(cache.links ?? [])])
-		// Mask inline code and escapes without moving reference offsets.
-		const prose = content.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|\\[\\![]/g,
-			match => match.replace(/[^\r\n]/g, ' '))
+		// Keep block boundaries and offsets while finding inline code spans.
+		const mask = (value: string) => value.replace(/[^\r\n]/g, ' ')
+		const maskInline = (value: string) => value.replace(
+			/<!--[\s\S]*?(?:-->|$)|(?<!`)(`+)(?!`)(?:(?!\r?\n[ \t]*(?:\r?\n|<!--))[\s\S])*?(?<!`)\1(?!`)|\\[\\![]/g,
+			mask,
+		)
+		let context = emptyMarkdownDocumentContext()
+		let proseStart = 0
+		let prose = ''
+		for (const line of content.matchAll(/[^\n]*(?:\n|$)/g)) {
+			const next = advanceMarkdownDocumentContext(context, line[0].replace(/\r?\n$/, ''))
+			if (context.fence || next.fence || context.frontmatter || next.frontmatter) {
+				prose += maskInline(content.slice(proseStart, line.index)) + mask(line[0])
+				proseStart = line.index + line[0].length
+			}
+			context = next
+		}
+		prose += maskInline(content.slice(proseStart))
 		return findReferenceOccurrences(prose)
 			.filter(reference => !isInsideExcludedContext(content, reference.start))
 			.map(reference => ({
@@ -242,7 +262,7 @@ export default class PasteRenamePlugin extends Plugin {
 	wakePendingFiles(sourceFile: TFile, indexedText?: string, cache?: CachedMetadata) {
 		if (this.cancellation.cancelled || !this.pendingRenameRequests.length) return
 		this.dropClosedRequests()
-		const requests = this.pendingRenameRequests.filter(request => request.sourceFile === sourceFile)
+		const requests = this.pendingRenameRequests
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (!requests.length || !view) return
 		const content = view.editor.getValue()
@@ -252,14 +272,14 @@ export default class PasteRenamePlugin extends Plugin {
 		const candidates = exact ? references : references.filter(reference => {
 			const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
 			const prefix = content.slice(lineStart, reference.start)
-			return reference.original.startsWith('!') && !/^(?: {4}|\t)/.test(prefix)
+			return !/^(?: {4}|\t)/.test(prefix)
 		})
 		const occurrences = mapCachedOccurrencesByTargetPath(candidates, requests.map(request => request.file.path),
 			link => this.app.metadataCache.getFirstLinkpathDest(link, sourceFile.path))
 		const ready = requests.filter(request => occurrences.has(request.file.path))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
-		this.readyBursts.push(ready)
+		this.readyBursts.push(ready.map(({ file, autoRename }) => ({ file, autoRename, sourceFile })))
 		void this.processPendingBursts()
 	}
 

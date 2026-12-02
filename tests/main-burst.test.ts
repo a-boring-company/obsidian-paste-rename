@@ -291,13 +291,16 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 
 async function registerDownloadEvents(harness: ReturnType<typeof createBurstProductionHarness>) {
 	const { app, plugin, editorSession, sourceFile } = harness
+	const otherView = createBurstProductionHarness({ sourcePath: 'notes/other.md', filePaths: [], content: '' }).editorSession.view
+	let activeView = editorSession.view
 	const events = new Map<string, (...args: never[]) => void>()
 	const on = (name: string, callback: (...args: never[]) => void) => { events.set(name, callback) }
 	Object.assign(app.vault, { on })
 	Object.assign(app.metadataCache, { on })
 	Object.assign(app.workspace, {
 		on,
-		getLeavesOfType: () => [{ view: editorSession.view }],
+		getActiveViewOfType: () => activeView,
+		getLeavesOfType: () => [{ view: editorSession.view }, { view: otherView }],
 	})
 	Object.assign(plugin, {
 		registerEvent: (): void => undefined,
@@ -309,6 +312,7 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 	vi.spyOn(plugin, 'loadAttachmentTypes').mockResolvedValue()
 	await plugin.onload()
 	return {
+		focusOtherNote: () => { activeView = otherView },
 		create: (file: TFile) => events.get('create')?.(file as never),
 		layoutChange: () => events.get('layout-change')?.(),
 		editorChange: () => events.get('editor-change')?.(editorSession.editor as never, editorSession.view as never),
@@ -331,7 +335,10 @@ it.each(['during download', 'after rewrite', 'automatic'])('renames and converts
 		const events = await registerDownloadEvents(harness)
 		plugin.settings.autoRename = timing === 'automatic'
 		vi.spyOn(app.vault, 'readBinary').mockResolvedValue(new TextEncoder().encode('RIFF\0\0\0\0WEBP').buffer)
-		vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'source', isMeaningful: true })
+		vi.spyOn(plugin, 'generateNewName').mockImplementation((file, baseSource?: TFile) => {
+			const stem = (baseSource ?? file).basename
+			return { stem, newName: `${stem}.png`, isMeaningful: true }
+		})
 		vi.mocked(app.vault.adapter.list).mockImplementation(async () => ({ files: files.map(file => file.path), folders: [] }))
 		let confirm: () => void
 		const confirmation = new Promise<void>(resolve => { confirm = resolve })
@@ -346,10 +353,16 @@ it.each(['during download', 'after rewrite', 'automatic'])('renames and converts
 		for (const [index, at] of [1000, 2400, 3200, 4100, 5300, 6300, 7400, 7800].entries()) {
 			await vi.advanceTimersByTimeAsync(at - elapsed)
 			files[index].stat.ctime = Date.now()
+			if (index === 4) {
+				events.focusOtherNote()
+				events.layoutChange()
+			}
 			events.create(files[index])
 			elapsed = at
 		}
 		await vi.advanceTimersByTimeAsync(18)
+		expect(dialogText).toHaveLength(0)
+		expect(files.map(file => file.path)).toEqual(paths)
 		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: editor.offsetToPos(remote.length), text: local }] })
 		await app.vault.process(sourceFile, () => local)
 		events.index(local)
@@ -382,7 +395,7 @@ it('leaves an unlinked attachment alone and drops a pending attachment when its 
 
 	events.create(files[0])
 	events.create(files[1])
-	const code = '`![](assets/unlinked.png)`'
+	const code = '`![](assets/unlinked.png) <!-- literal -->`'
 	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: code }] })
 	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
@@ -421,6 +434,50 @@ it('opens the rename dialog for an encoded paste before indexing', async () => {
 	await new Promise<void>(resolve => setImmediate(resolve))
 
 	expect(dialog).toHaveBeenCalledTimes(1)
+})
+
+it('renames a live ordinary attachment link before indexing', async () => {
+	const oldPath = 'assets/report.zip'
+	const harness = createBurstProductionHarness({ filePaths: [oldPath], content: '' })
+	const { editor, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'source', isMeaningful: true })
+	plugin.settings.autoRename = true
+	const indent = `    [Report](${oldPath})`
+	const start = { line: 0, ch: 0 }
+
+	events.create(file)
+	editor.transaction({ changes: [{ from: start, to: start, text: indent }] })
+	events.editorChange()
+	await new Promise<void>(resolve => setImmediate(resolve))
+	expect(file.path).toBe(oldPath)
+
+	editor.transaction({ changes: [{ from: start, to: { line: 0, ch: 4 }, text: '' }] })
+	events.editorChange()
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(file.path).toBe('assets/source.zip')
+	expect(editor.getValue()).toBe('[Report](assets/source.zip)')
+})
+
+it.each([
+	['tilde fence', '~~~\n`\n~~~'],
+	['frontmatter', '---\ntitle: "`"\n---'],
+	['multiline comment', '<!--\n`\n-->'],
+	['single-line comment', '<!-- ` -->'],
+])('converts an embed after a lone backtick in %s', async (_context, excluded) => {
+	const filePath = 'assets/photo.png'
+	const embed = `![[${filePath}]]`
+	const code = '`' + embed + '`'
+	const content = [excluded, embed, code].join('\n\n')
+	const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({ filePaths: [filePath], content })
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
+	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
+
+	await plugin.processRenameBurst([request(file, sourceFile)], 0)
+
+	const figure = renderFigure({ src: filePath, stem: 'photo', width: plugin.settings.imageWidth })
+	expect(diskContent()).toBe([excluded, figure, code].join('\n\n'))
 })
 
 it.each([

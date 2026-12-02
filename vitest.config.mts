@@ -21,7 +21,6 @@ export default defineConfig({
 				'src/embeds.ts',
 				'src/attachment-path.ts',
 				'src/batch-state.ts',
-				'src/embed-location.ts',
 				'src/template.ts',
 				'src/burst.ts',
 				'src/retry.ts',

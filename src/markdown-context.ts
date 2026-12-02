@@ -43,7 +43,3 @@ export function advanceMarkdownDocumentContext(
 	}
 	return { ...state, comment: scanHtmlCommentState(false, line), atDocumentStart: false }
 }
-
-export function markdownDocumentContextBefore(lines: readonly string[]): MarkdownDocumentContext {
-	return lines.reduce(advanceMarkdownDocumentContext, emptyMarkdownDocumentContext())
-}

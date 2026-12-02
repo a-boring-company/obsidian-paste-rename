@@ -1,30 +1,35 @@
 import { describe, expect, it } from 'vitest'
 
-import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext, markdownDocumentContextBefore } from '../src/markdown-context'
+import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from '../src/markdown-context'
 
 describe('bounded Markdown document context', () => {
 	it('tracks document-start frontmatter without reopening it later', () => {
-		const open = markdownDocumentContextBefore(['---', 'title: note'])
+		const initial = emptyMarkdownDocumentContext()
+		expect(initial.atDocumentStart).toBe(true)
+		const started = advanceMarkdownDocumentContext(initial, '---')
+		const open = advanceMarkdownDocumentContext(started, 'title: note')
 		expect(open.frontmatter).toBe(true)
 		const closed = advanceMarkdownDocumentContext(open, '---')
 		expect(closed.frontmatter).toBe(false)
-		expect(markdownDocumentContextBefore(['---', 'title: note', '---', '---']).frontmatter).toBe(false)
+		expect(advanceMarkdownDocumentContext(closed, '---').frontmatter).toBe(false)
 	})
 
 	it('tracks multiline comments and neutral top-level lines', () => {
-		const open = markdownDocumentContextBefore(['<!--', 'comment'])
+		const started = advanceMarkdownDocumentContext(emptyMarkdownDocumentContext(), '<!--')
+		const open = advanceMarkdownDocumentContext(started, 'comment')
 		expect(open.comment).toBe(true)
-		expect(advanceMarkdownDocumentContext(open, '-->').comment).toBe(false)
+		const closed = advanceMarkdownDocumentContext(open, '-->')
+		expect(closed.comment).toBe(false)
 		expect(advanceMarkdownDocumentContext(open, '--> <!-- reopened').comment).toBe(true)
-		expect(markdownDocumentContextBefore(['<!-- one --> <!-- two']).comment).toBe(true)
-		expect(advanceMarkdownDocumentContext(markdownDocumentContextBefore(['<!-- one --> <!-- two']), '-->').comment).toBe(false)
-		expect(markdownDocumentContextBefore(['plain', '<!-- same line -->']).comment).toBe(false)
-		expect(markdownDocumentContextBefore(['```html', 'figure']).fence).toEqual({ marker: '`', length: 3 })
-		expect(emptyMarkdownDocumentContext().atDocumentStart).toBe(true)
+		const reopened = advanceMarkdownDocumentContext(closed, '<!-- one --> <!-- two')
+		expect(reopened.comment).toBe(true)
+		expect(advanceMarkdownDocumentContext(reopened, '-->').comment).toBe(false)
+		expect(advanceMarkdownDocumentContext(closed, '<!-- same line -->').comment).toBe(false)
 	})
 
 	it('opens a fence before scanning comment-looking info strings', () => {
-		expect(markdownDocumentContextBefore(['```html <!-- -->']).fence).toEqual({ marker: '`', length: 3 })
-		expect(markdownDocumentContextBefore(['```html <!-- -->']).comment).toBe(false)
+		const open = advanceMarkdownDocumentContext(emptyMarkdownDocumentContext(), '```html <!-- -->')
+		expect(open.comment).toBe(false)
+		expect(advanceMarkdownDocumentContext(open, 'figure').fence).toEqual({ marker: '`', length: 3 })
 	})
 })

@@ -198,10 +198,6 @@ function logicalPath(path: string): string {
 	return decodePath(unescapeMarkdownPunctuation(path))
 }
 
-export function pathsEqual(actual: string, expected: string): boolean {
-	return logicalPath(actual) === logicalPath(expected)
-}
-
 function hasFilename(path: string): boolean {
 	const decoded = logicalPath(path)
 	return decoded.length > 0 && !decoded.endsWith('/') && decoded.split('/').pop() !== ''

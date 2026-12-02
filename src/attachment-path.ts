@@ -12,18 +12,6 @@ function normalisePosix(path: string): string {
 	return parts.join('/')
 }
 
-export function attachmentPathCandidates(
-	sourceNotePath: string,
-	attachmentPath: string,
-	generatedDestinations: string[] = [],
-): string[] {
-	const target = normalisePosix(attachmentPath)
-	if (target === '..' || target.startsWith('../')) throw new Error('attachment path escapes the vault')
-	const relative = relativeAttachmentPath(sourceNotePath, target)
-	const candidates = [...generatedDestinations, relative, target, target ? `/${target}` : '']
-	return [...new Set(candidates.filter(candidate => candidate.length > 0))]
-}
-
 export function relativeAttachmentPath(sourceNotePath: string, attachmentPath: string): string {
 	const note = normalisePosix(sourceNotePath)
 	const target = normalisePosix(attachmentPath)

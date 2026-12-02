@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { extractReferencePath, findReferenceOccurrences, pathsEqual } from '../src/embeds'
+import { extractReferencePath, findReferenceOccurrences } from '../src/embeds'
 
 describe('CommonMark attachment reference parsing', () => {
 	it('extracts wiki and Markdown references with logical destinations', () => {
@@ -12,8 +12,6 @@ describe('CommonMark attachment reference parsing', () => {
 		expect(extractReferencePath('![alt](folder/image_(1).png)')).toMatchObject({ path: 'folder/image_(1).png' })
 		expect(extractReferencePath('![outer [inner] alt](folder/image.png)')).toMatchObject({ path: 'folder/image.png' })
 		expect(extractReferencePath('![alt](folder/file\\name.png)')).toMatchObject({ path: 'folder/file\\name.png' })
-		expect(pathsEqual('folder/my\\(image\\).png', 'folder/my(image).png')).toBe(true)
-		expect(pathsEqual('bad%name.png', 'bad%name.png')).toBe(true)
 	})
 
 	it('accepts nonblank whitespace before destinations and within titles', () => {
