@@ -242,7 +242,7 @@ export default class PasteRenamePlugin extends Plugin {
 	// Saving unsaved edits before the editor loads a newer file, such as a rename's link update, would write old links over it.
 	async saveUnlessStale(file: TFile, view: MarkdownView): Promise<boolean> {
 		const disk = await this.app.vault.read(file)
-		if (this.getOpenMarkdownView(file) !== view) return false
+		if (view.file !== file || !this.app.workspace.getLeavesOfType('markdown').some(leaf => leaf.view === view)) return false
 		if (view.getMode() !== 'source') return true
 		// The editor text is read after the disk, so an editor that loaded the newer file in between is not stale.
 		const text = view.editor.getValue()
@@ -302,7 +302,6 @@ export default class PasteRenamePlugin extends Plugin {
 				: await this.openRenameModal(task, state.remaining.length > 1)
 			const selected = applyBatchChoice(state, choice.action, choice)
 			state = selected.state
-			let confirmedTargets: Set<TFile | null> | undefined
 			for (const decision of selected.decisions) {
 				if (!current()) break burst
 				const { file } = tasks[Number(decision.id)]
@@ -315,14 +314,11 @@ export default class PasteRenamePlugin extends Plugin {
 				}
 				if (decision.action === 'rename') {
 					const extension = await this.renameExtension(file)
-					// Recheck a confirmed group before its first rename changes the indexed text.
+					// The note can change during a dialog or an earlier rename, so each file is checked against the latest index.
 					// A late index waits instead of dropping the confirmed decision.
-					if (!confirmedTargets) {
-						const index = await this.waitForIndex(sourceFile)
-						if (!index || !current()) break burst
-						confirmedTargets = this.indexedTargets(sourceFile, index.text, index.cache)
-					}
-					if (!confirmedTargets.has(file)) continue
+					const index = await this.waitForIndex(sourceFile)
+					if (!index || !current()) break burst
+					if (!this.indexedTargets(sourceFile, index.text, index.cache).has(file)) continue
 					decided.add(file)
 					if (!await this.renameFile(file, decision.name, extension, false, current)) {
 						if (file.path === oldPath) skipped++

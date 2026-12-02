@@ -1513,6 +1513,37 @@ it('does not save a stale editor over newer note text before a batch command', a
 	expect(harness.diskContent()).toBe('![[assets/source.png]]\n\nnewer')
 })
 
+it('saves the pane that runs a batch command when another pane shows the same note', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '', imageOutput: 'markdown' })
+	const { app, editor, view, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view: Object.assign(new MockMarkdownView(), view) }, { view }] })
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/photo.png]]' }] })
+
+	events.runCommand(instantBatchCommand)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+})
+
+it('leaves a file pending when its link is removed while an earlier file of a confirmed group is renamed', async () => {
+	const paths = ['assets/first.png', 'assets/second.png']
+	const harness = createBurstProductionHarness({ filePaths: paths, content: paths.map(path => `![[${path}]]`).join('\n'), imageOutput: 'markdown' })
+	const { app, sourceFile, files: [first, second] } = harness
+	chooseRename({ action: 'rename', name: 'confirmed', applyToRemaining: true })
+	const rename = app.fileManager.renameFile.bind(app.fileManager)
+	vi.spyOn(app.fileManager, 'renameFile').mockImplementationOnce(async (file, path) => {
+		await app.vault.process(sourceFile, text => text.replace('\n![[assets/second.png]]', ''))
+		await rename(file, path)
+	})
+
+	await runCreateBurst(harness, [first, second], false)
+	await settle()
+
+	expect(first.path).toBe('assets/confirmed.png')
+	expect(second.path).toBe('assets/second.png')
+	expect(harness.plugin.pendingRenameRequests.map(request => request.file)).toEqual([second])
+})
+
 it('checks each batch file against the note after earlier renames', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png', 'assets/two.png'], content: '![[assets/one.png]]\n![[assets/two.png]]', imageOutput: 'markdown' })
 	const { app, sourceFile, files: [one, two] } = harness
