@@ -46,6 +46,8 @@ export class Modal {
 	app: unknown
 
 	constructor(app: unknown) { this.app = app }
+
+	open() {}
 }
 
 export class PluginSettingTab {

@@ -105,10 +105,3 @@ export function lockInputMethodComposition(el: HTMLInputElement): CompositionSta
 	})
 	return state
 }
-
-
-export interface NameObj {
-	name: string
-	stem: string
-	extension: string
-}

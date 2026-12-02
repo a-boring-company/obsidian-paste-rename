@@ -12,8 +12,7 @@ import {
 	deriveRetargetDestinations,
 } from '../src/batch-occurrences'
 
-function embed(link: string, original: string, start: number) {
-	const line = 0
+function embed(link: string, original: string, start: number, line = 0) {
 	return {
 		link,
 		original,
@@ -89,11 +88,11 @@ describe('cached embedded attachment occurrences', () => {
 	})
 
 	it('groups exact cache occurrences by resolved file path', () => {
-		const content = '![[old.png]]\n![[folder/old.png|Report]]'
+		const content = '![[old.png]]\n![[folder/old.png|Report]]\n![[old.png|again]]'
 		const first = embed('old.png', '![[old.png]]', 0)
 		const second = embed('folder/old.png', '![[folder/old.png|Report]]', 13)
-		const groups = groupCachedAttachments(content, [first, second], link =>
-			link === 'old.png' ? { path: 'assets/old.png' } : { path: 'other/old.png' })
+		const groups = groupCachedAttachments(content, [first, second, embed('old.png', '![[old.png|again]]', 0, 2)], link =>
+			link !== 'folder/old.png' ? { path: 'assets/old.png' } : { path: 'other/old.png' })
 
 		expect(groups).toHaveLength(2)
 		expect(groups[0].file.path).toBe('assets/old.png')
