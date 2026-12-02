@@ -41,6 +41,8 @@ The default pattern is `{{fileName}}`. Available variables are:
 | `{{frontmatter:key}}` | Named frontmatter text, number, or boolean |
 | `{{DATE:FORMAT}}` | Current date using a [Moment.js format](https://momentjs.com/docs/#/displaying/format/) |
 
+Both frontmatter placeholders also accept a list and join its text, number and boolean items with commas.
+
 Name collisions receive the next configured numeric prefix or suffix.
 
 ## Batch commands

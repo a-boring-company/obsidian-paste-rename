@@ -450,8 +450,10 @@ export default class PasteRenamePlugin extends Plugin {
 		if (this.unloaded || view.file !== sourceFile) return null
 		try {
 			if (view.getMode() === 'source') {
+				const dirty = view.editor.getValue() !== await this.app.vault.cachedRead(sourceFile)
 				// The index lags a save, so when the save changes the note, wait for Obsidian to index the saved text.
-				if (!this.indexWaits.has(sourceFile) && view.editor.getValue() !== await this.app.vault.cachedRead(sourceFile)) {
+				// Overlapping scans share one wait, so none reads the index before the first save is indexed.
+				if (dirty && !this.indexWaits.has(sourceFile)) {
 					this.indexWaits.set(sourceFile, new Promise<void>(resolve => this.indexResolvers.set(sourceFile, () => {
 						this.indexWaits.delete(sourceFile)
 						this.indexResolvers.delete(sourceFile)
@@ -459,10 +461,10 @@ export default class PasteRenamePlugin extends Plugin {
 					})))
 				}
 				await view.save()
-				// Overlapping scans share the wait, so a later scan cannot read the index before the first save is indexed.
 				await this.indexWaits.get(sourceFile)
 			}
 		} catch (error) {
+			this.indexResolvers.get(sourceFile)?.()
 			console.error('Could not save the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not save the active note before batch rename')
 			return null
