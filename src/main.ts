@@ -227,13 +227,13 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	dropClosedRequests() {
-		const isOpen = (file: TFile, sourceFile: TFile) =>
-			this.getOpenMarkdownView(sourceFile) && this.getExactVaultFile(file.path) === file
+		const openNotes = new Set(this.app.workspace.getLeavesOfType('markdown').map(leaf => (leaf.view as MarkdownView).file))
+		const exists = (file: TFile) => this.getExactVaultFile(file.path) === file
 		this.pendingRenameRequests = this.pendingRenameRequests
-			.map(request => ({ ...request, openNotesAtCreate: request.openNotesAtCreate.filter(note => isOpen(request.file, note)) }))
-			.filter(request => request.openNotesAtCreate.length)
+			.map(request => ({ ...request, openNotesAtCreate: request.openNotesAtCreate.filter(note => openNotes.has(note)) }))
+			.filter(request => request.openNotesAtCreate.length && exists(request.file))
 		this.readyBursts = this.readyBursts
-			.map(burst => burst.filter(({ file, sourceFile }) => isOpen(file, sourceFile)))
+			.map(burst => burst.filter(({ file, sourceFile }) => openNotes.has(sourceFile) && exists(file)))
 			.filter(burst => burst.length)
 	}
 

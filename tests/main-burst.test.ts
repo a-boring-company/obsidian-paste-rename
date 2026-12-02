@@ -365,6 +365,25 @@ it.each([
 	expect(file.basename).toBe('renamed')
 })
 
+it('leaves an attachment linked only by a reference-style definition alone, because the native rename would not update it', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/manual.pdf'], content: '', recordMetadataOnProcess: false })
+	const { app, files: [file], plugin, sourceFile } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.handleAllAttachments = true
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+	const content = '[Manual][doc]\n\n[doc]: assets/manual.pdf'
+	const position = { start: { line: 2, col: 0, offset: 15 }, end: { line: 2, col: 24, offset: 39 } }
+
+	events.create(file)
+	await app.vault.process(sourceFile, () => content)
+	events.index(content, { referenceLinks: [{ id: 'doc', link: 'assets/manual.pdf', position }] })
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(file.path).toBe('assets/manual.pdf')
+	expect(harness.diskContent()).toBe(content)
+})
+
 it('renames every property-only download when the note is not reindexed between renames', async () => {
 	const filePaths = ['assets/cover.png', 'assets/banner.png']
 	const harness = createBurstProductionHarness({ filePaths, content: '', recordMetadataOnProcess: false })
