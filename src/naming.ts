@@ -1,27 +1,20 @@
-import type { App, HeadingCache, TFile } from 'obsidian'
+import type { App, TFile } from 'obsidian'
 import type { PluginSettings } from './main'
 import { normalizeFilenameStem } from './filename'
 import { frontmatterText, renderTemplate } from './template'
 import { escapeRegExp } from './utils'
 
 export function generateNewName(app: App, settings: PluginSettings, activeFile: TFile) {
-	let imageNameKey = ''
-	let firstHeading = ''
-	let frontmatter
 	const fileCache = app.metadataCache.getFileCache(activeFile)
-	if (fileCache) {
-		frontmatter = fileCache.frontmatter
-		imageNameKey = frontmatterText(frontmatter?.imageNameKey)
-		firstHeading = getFirstHeading(fileCache.headings)
-	}
+	const frontmatter = fileCache?.frontmatter
 
 	const stem = normalizeFilenameStem(renderTemplate(
 		settings.imageNamePattern,
 		{
-			imageNameKey,
+			imageNameKey: frontmatterText(frontmatter?.imageNameKey),
 			fileName: activeFile.basename,
 			dirName: activeFile.parent?.name ?? '',
-			firstHeading,
+			firstHeading: fileCache?.headings?.find(heading => heading.level === 1)?.heading ?? '',
 		},
 		frontmatter))
 
@@ -66,17 +59,6 @@ export function deduplicateNewName(settings: PluginSettings, stem: string, exten
 	return settings.dupNumberAtStart
 		? `${newNumber}${delimiter}${stem}${suffix}`
 		: `${stem}${delimiter}${newNumber}${suffix}`
-}
-
-function getFirstHeading(headings?: HeadingCache[]) {
-	if (headings && headings.length > 0) {
-		for (const heading of headings) {
-			if (heading.level === 1) {
-				return heading.heading
-			}
-		}
-	}
-	return ''
 }
 
 export function matchBatchName(file: TFile, namePattern: RegExp, extensionPattern: RegExp, replacement: string): string | null {

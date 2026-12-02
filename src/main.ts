@@ -329,7 +329,7 @@ export default class PasteRenamePlugin extends Plugin {
 		return this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
 	}
 
-	async updateFigures(sourceFile: TFile, files: ReadonlySet<TFile>, renamedFigures?: ReadonlyMap<TFile, { oldPath: string; oldStem: string }>) {
+	async updateFigures(sourceFile: TFile, files: Pick<ReadonlySet<TFile>, 'has'>, renamedFigures?: ReadonlyMap<TFile, { oldPath: string; oldStem: string }>) {
 		try {
 			await this.app.vault.process(sourceFile, text => {
 				let result = text
@@ -356,7 +356,7 @@ export default class PasteRenamePlugin extends Plugin {
 						const file = this.resolveAttachment(sourceFile, reference.link)
 						if (!file || !files.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 						const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-						result = replaceAttachmentReferenceWithFigure(result, { start, end, original }, figure)
+						result = replaceAttachmentReferenceWithFigure(result, start, end, figure)
 					}
 				}
 				return result
@@ -534,7 +534,7 @@ export default class PasteRenamePlugin extends Plugin {
 			if (!proceed) break
 		}
 		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload.
-		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.keys()), renamed)
+		if (renamed.size) await this.updateFigures(sourceFile, renamed, renamed)
 	}
 
 	getExactVaultFile(filePath: string): TFile | null {

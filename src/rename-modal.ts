@@ -45,38 +45,13 @@ export class ImageRenameModal extends Modal {
 		const getNewName = (stem: string) => ext ? `${stem}.${ext}` : stem
 		const getNewPath = (stem: string) => previewPath(this.src, getNewName(stem))
 
-		const infoET = createElementTree(contentEl, {
-			tag: 'ul',
-			cls: 'info',
-			children: [
-				{
-					tag: 'li',
-					children: [
-						{
-							tag: 'span',
-							text: 'Origin path',
-						},
-						{
-							tag: 'span',
-							text: this.src.path,
-						}
-					],
-				},
-				{
-					tag: 'li',
-					children: [
-						{
-							tag: 'span',
-							text: 'New path',
-						},
-						{
-							tag: 'span',
-							text: getNewPath(stem),
-						}
-					],
-				}
-			]
-		})
+		const info = contentEl.createEl('ul', { cls: 'info' })
+		const originPath = info.createEl('li')
+		originPath.createSpan({ text: 'Origin path' })
+		originPath.createSpan({ text: this.src.path })
+		const newPath = info.createEl('li')
+		newPath.createSpan({ text: 'New path' })
+		const preview = newPath.createSpan({ text: getNewPath(stem) })
 
 		const errorEl = contentEl.createDiv({ cls: 'error', attr: { style: 'display: none;' } })
 		const finish = (action: 'rename' | 'cancel') => {
@@ -92,26 +67,24 @@ export class ImageRenameModal extends Modal {
 			this.close()
 		}
 
-		const nameSetting = new Setting(contentEl)
+		new Setting(contentEl)
 			.setName('New name')
 			.setDesc('Input the new attachment name without its extension')
-			.addText(text => text
-				.setValue(stem)
-				.onChange((value) => {
+			.addText(text => {
+				text.setValue(stem).onChange(value => {
 					stem = normalizeFilenameStem(value)
-					infoET.children[1].children[1].el.innerText = getNewPath(stem)
-				}
-				))
-
-		const nameInputEl = nameSetting.controlEl.children[0] as HTMLInputElement
-		nameInputEl.focus()
-		const nameInputState = lockInputMethodComposition(nameInputEl)
-		nameInputEl.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter' && !nameInputState.lock) {
-				e.preventDefault()
-				finish('rename')
-			}
-		})
+					preview.innerText = getNewPath(stem)
+				})
+				const input = text.inputEl
+				input.focus()
+				const inputState = lockInputMethodComposition(input)
+				input.addEventListener('keydown', e => {
+					if (e.key === 'Enter' && !inputState.lock) {
+						e.preventDefault()
+						finish('rename')
+					}
+				})
+			})
 
 		if (this.hasRemaining) {
 			new Setting(contentEl)
@@ -132,28 +105,6 @@ export class ImageRenameModal extends Modal {
 		this.contentEl.empty()
 		this.onCloseExtra()
 	}
-}
-
-interface ElementTreeOptions extends DomElementInfo {
-	tag: keyof HTMLElementTagNameMap
-	children?: ElementTreeOptions[]
-}
-
-interface ElementTree {
-	el: HTMLElement
-	children: ElementTree[]
-}
-
-export function createElementTree(rootEl: HTMLElement, opts: ElementTreeOptions): ElementTree {
-	const result: ElementTree = {
-		el: rootEl.createEl(opts.tag, opts as DomElementInfo),
-		children: [],
-	}
-	const children = opts.children || []
-	for (const child of children) {
-		result.children.push(createElementTree(result.el, child))
-	}
-	return result
 }
 
 interface CompositionState {

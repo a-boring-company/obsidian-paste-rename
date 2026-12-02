@@ -1,8 +1,8 @@
 import { Modal, TFile, App, Notice, Setting } from 'obsidian';
 
-import { createElementTree, lockInputMethodComposition, previewPath } from './rename-modal';
+import { lockInputMethodComposition, previewPath } from './rename-modal';
 import { matchBatchName } from './naming';
-import { BatchScanInput, beginBatchScan, canRenameBatch, createBatchScanState, invalidateBatchScan, isCurrentBatchScan, isCurrentBatchScanInput, publishBatchScan, BatchScanState, supersedeBatchScan } from './batch-scan-state';
+import { beginBatchScan, canRenameBatch, createBatchScanState, invalidateBatchScan, isCurrentBatchScan, publishBatchScan, BatchScanState, supersedeBatchScan } from './batch-scan-state';
 
 interface State {
 	namePattern: string
@@ -25,7 +25,7 @@ export class ImageBatchRenameModal extends Modal {
 	renameFunc: renameFuncType
 	renameExtension: (file: TFile) => Promise<string>
 	onCloseExtra: () => void
-	state: State
+	private state: State
 	scanState: BatchScanState = createBatchScanState()
 	requestErrorEl: HTMLElement | null = null
 	renameAllButtonEl: HTMLButtonElement | null = null
@@ -51,88 +51,63 @@ export class ImageBatchRenameModal extends Modal {
 		const { contentEl, titleEl } = this;
 		titleEl.setText('Batch rename embedded attachments')
 
-		const namePatternSetting = new Setting(contentEl)
+		new Setting(contentEl)
 			.setName('Name pattern')
 			.setDesc('Please input the name pattern to match files (regex)')
-			.addText(text => text
-				.setValue(this.state.namePattern)
-				.onChange(value => this.invalidateBatchInput('namePattern', value)))
-		const npInputEl = namePatternSetting.controlEl.children[0] as HTMLInputElement
-		npInputEl.focus()
-		const npInputState = lockInputMethodComposition(npInputEl)
-		npInputEl.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter' && !npInputState.lock) {
-				e.preventDefault()
-				if (!this.state.namePattern) {
-					errorEl.innerText = 'Error: "Name pattern" cannot be empty'
-					errorEl.style.display = 'block'
-					return
-				}
-				void this.matchImageNames(tbodyEl)
-			}
-		})
+			.addText(text => {
+				text.setValue(this.state.namePattern)
+					.onChange(value => this.invalidateBatchInput('namePattern', value))
+				const input = text.inputEl
+				input.focus()
+				const inputState = lockInputMethodComposition(input)
+				input.addEventListener('keydown', e => {
+					if (e.key === 'Enter' && !inputState.lock) {
+						e.preventDefault()
+						if (!this.state.namePattern) {
+							errorEl.innerText = 'Error: "Name pattern" cannot be empty'
+							errorEl.style.display = 'block'
+							return
+						}
+						void this.matchImageNames(tbodyEl)
+					}
+				})
+			})
 
-		const extPatternSetting = new Setting(contentEl)
+		new Setting(contentEl)
 			.setName('Extension pattern')
 			.setDesc('Please input the extension pattern to match files (regex)')
-			.addText(text => text
-				.setValue(this.state.extPattern)
-				.onChange(value => this.invalidateBatchInput('extPattern', value)))
-		const extInputEl = extPatternSetting.controlEl.children[0] as HTMLInputElement
-		extInputEl.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') {
-				e.preventDefault()
-				void this.matchImageNames(tbodyEl)
-			}
-		})
+			.addText(text => {
+				text.setValue(this.state.extPattern)
+					.onChange(value => this.invalidateBatchInput('extPattern', value))
+				text.inputEl.addEventListener('keydown', e => {
+					if (e.key === 'Enter') {
+						e.preventDefault()
+						void this.matchImageNames(tbodyEl)
+					}
+				})
+			})
 
-		const nameReplaceSetting = new Setting(contentEl)
+		new Setting(contentEl)
 			.setName('Name replace')
 			.setDesc('Please input the string to replace the matched name (use $1, $2 for regex groups)')
-			.addText(text => text
-				.setValue(this.state.nameReplace)
-				.onChange(value => this.invalidateBatchInput('nameReplace', value)))
+			.addText(text => {
+				text.setValue(this.state.nameReplace)
+					.onChange(value => this.invalidateBatchInput('nameReplace', value))
+				const input = text.inputEl
+				const inputState = lockInputMethodComposition(input)
+				input.addEventListener('keydown', e => {
+					if (e.key === 'Enter' && !inputState.lock) {
+						e.preventDefault()
+						void this.matchImageNames(tbodyEl)
+					}
+				})
+			})
 
-		const nrInputEl = nameReplaceSetting.controlEl.children[0] as HTMLInputElement
-		const nrInputState = lockInputMethodComposition(nrInputEl)
-		nrInputEl.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter' && !nrInputState.lock) {
-				e.preventDefault()
-				void this.matchImageNames(tbodyEl)
-			}
-		})
-
-
-		const matchedContainer = contentEl.createDiv({
-			cls: 'matched-container',
-		})
-		const tableET = createElementTree(matchedContainer, {
-			tag: 'table',
-			children: [
-				{
-					tag: 'thead',
-					children: [
-						{
-							tag: 'tr',
-							children: [
-								{
-									tag: 'td',
-									text: 'Original path',
-								},
-								{
-									tag: 'td',
-									text: 'Renamed Name',
-								}
-							]
-						}
-					]
-				},
-				{
-					tag: 'tbody',
-				}
-			]
-		})
-		const tbodyEl = tableET.children[1].el
+		const table = contentEl.createDiv({ cls: 'matched-container' }).createEl('table')
+		const header = table.createEl('thead').createEl('tr')
+		header.createEl('td', { text: 'Original path' })
+		header.createEl('td', { text: 'Renamed Name' })
+		const tbodyEl = table.createEl('tbody')
 		this.resultsTbodyEl = tbodyEl
 
 		const errorEl = contentEl.createDiv({
@@ -214,63 +189,29 @@ export class ImageBatchRenameModal extends Modal {
 			this.requestErrorEl.innerText = ''
 			this.requestErrorEl.style.display = 'none'
 		}
-		const state: BatchScanInput = {
-			namePattern: this.state.namePattern,
-			extPattern: this.state.extPattern,
-			nameReplace: this.state.nameReplace,
-		}
+		const { namePattern, extPattern, nameReplace } = this.state
 		try {
 			const groups = await this.scanFunc()
-			if (!isCurrentBatchScan(this.scanState, token) || !groups || !isCurrentBatchScanInput(state, this.state)) return
+			if (!isCurrentBatchScan(this.scanState, token) || !groups) return
 
-			const namePatternRegex = new RegExp(state.namePattern, 'g')
-			const extPatternRegex = new RegExp(state.extPattern)
+			const namePatternRegex = new RegExp(namePattern, 'g')
+			const extPatternRegex = new RegExp(extPattern)
 			const renameTasks: RenameTask[] = []
 			for (const file of groups) {
-				const renamedStem = matchBatchName(file, namePatternRegex, extPatternRegex, state.nameReplace)
+				const renamedStem = matchBatchName(file, namePatternRegex, extPatternRegex, nameReplace)
 				if (renamedStem === null) continue
 				const extension = await this.renameExtension(file)
-				if (!isCurrentBatchScan(this.scanState, token) || !isCurrentBatchScanInput(state, this.state)) return
+				if (!isCurrentBatchScan(this.scanState, token)) return
 				renameTasks.push({ file, stem: renamedStem, extension })
 				const renamedName = extension ? `${renamedStem}.${extension}` : renamedStem
 
-				createElementTree(tbodyEl, {
-					tag: 'tr',
-					children: [
-						{
-							tag: 'td',
-							children: [
-								{
-									tag: 'span',
-									text: file.name,
-								},
-								{
-									tag: 'div',
-									text: file.path,
-									attr: {
-										class: 'file-path',
-									}
-								}
-							]
-						},
-						{
-							tag: 'td',
-							children: [
-								{
-									tag: 'span',
-									text: renamedName,
-								},
-								{
-									tag: 'div',
-									text: previewPath(file, renamedName),
-									attr: {
-										class: 'file-path',
-									}
-								}
-							]
-						}
-					]
-				})
+				const row = tbodyEl.createEl('tr')
+				const original = row.createEl('td')
+				original.createSpan({ text: file.name })
+				original.createDiv({ text: file.path, cls: 'file-path' })
+				const renamed = row.createEl('td')
+				renamed.createSpan({ text: renamedName })
+				renamed.createDiv({ text: previewPath(file, renamedName), cls: 'file-path' })
 			}
 
 			const published = publishBatchScan(this.scanState, renameTasks.length)
@@ -279,7 +220,7 @@ export class ImageBatchRenameModal extends Modal {
 				this.state.renameTasks = renameTasks
 			}
 		} catch (error) {
-			if (!isCurrentBatchScan(this.scanState, token) || !isCurrentBatchScanInput(state, this.state)) return
+			if (!isCurrentBatchScan(this.scanState, token)) return
 			this.state.renameTasks = []
 			if (this.renameAllButtonEl) this.renameAllButtonEl.disabled = true
 			tbodyEl.empty()

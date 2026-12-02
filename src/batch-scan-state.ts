@@ -4,12 +4,6 @@ export interface BatchScanState {
 	ready: boolean
 }
 
-export interface BatchScanInput {
-	namePattern: string
-	extPattern: string
-	nameReplace: string
-}
-
 export function createBatchScanState(): BatchScanState {
 	return { token: 0, closed: false, ready: false }
 }
@@ -42,10 +36,4 @@ export function supersedeBatchScan(state: BatchScanState): void {
 
 export function isCurrentBatchScan(state: BatchScanState, token: number): boolean {
 	return !state.closed && state.token === token
-}
-
-export function isCurrentBatchScanInput(captured: BatchScanInput, current: BatchScanInput): boolean {
-	return captured.namePattern === current.namePattern
-		&& captured.extPattern === current.extPattern
-		&& captured.nameReplace === current.nameReplace
 }

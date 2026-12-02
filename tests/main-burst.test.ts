@@ -6,7 +6,7 @@ import type { App, CachedMetadata, Editor, MarkdownView, PluginManifest, TFile }
 import PasteRenamePlugin, { DEFAULT_SETTINGS } from '../src/main'
 import type { ModalChoice } from '../src/rename-modal'
 import { ImageBatchRenameModal } from '../src/batch'
-import { DEFAULT_ATTACHMENT_TYPE_CONFIG, isImageExtension } from '../src/attachment-types'
+import { DEFAULT_ATTACHMENT_TYPE_CONFIG } from '../src/attachment-types'
 import { findReferenceOccurrences } from '../src/embeds'
 import { renderFigure } from '../src/figure'
 import { MarkdownView as MockMarkdownView, noticeMessages, TFile as MockTFile, TAbstractFile as MockTAbstractFile } from './mocks/obsidian'
@@ -704,7 +704,8 @@ it.each([
 	['jpeg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['svg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpg', '\xff\xd8\xff', 'jpg'],
-])('renames a pasted .%s using the final extension before indexing', async (original, header, extension) => {
+	['png', 'RIFF\x00\x00\x00\x00WEBP', 'png', 'webp'],
+])('renames a pasted .%s using the final extension before indexing', async (original, header, extension, excludedFormat?) => {
 	const oldPath = `assets/pasted.${original}`
 	const harness = createBurstProductionHarness({
 		filePaths: [oldPath, `assets/Note.${extension}`, 'assets/Note-9.png'],
@@ -712,8 +713,10 @@ it.each([
 	})
 	const { app, editor, files, plugin } = harness
 	const events = await registerDownloadEvents(harness)
+	if (excludedFormat) plugin.attachmentTypes.images = plugin.attachmentTypes.images.filter(ext => ext !== excludedFormat)
 	const [file] = files
-	const expectedPath = `assets/Note-1.${extension}`
+	const stem = excludedFormat ? 'Note-10' : 'Note-1'
+	const expectedPath = `assets/${stem}.${extension}`
 	vi.spyOn(app.vault, 'readBinary').mockResolvedValue(Uint8Array.from(header, character => character.charCodeAt(0)).buffer)
 	plugin.settings.imageNamePattern = 'Note'
 	plugin.settings.autoRename = true
@@ -724,7 +727,7 @@ it.each([
 	await new Promise<void>(resolve => setImmediate(resolve))
 
 	expect(file.path).toBe(expectedPath)
-	const expected = renderFigure({ src: expectedPath, stem: 'Note-1', width: 80 })
+	const expected = renderFigure({ src: expectedPath, stem, width: 80 })
 	expect(harness.diskContent()).toBe(expected)
 	expect(editor.getValue()).toBe(expected)
 	expect(noticeMessages).toEqual([])
@@ -752,10 +755,10 @@ it('confirms a batch dialog with the format read at confirmation, not the previe
 	events.runCommand(patternBatchCommand)
 	const [modal] = plugin.modals
 	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
-	const table = { empty: () => {}, createEl: () => table }
+	const { tbody } = createBatchPreview()
 	modal.invalidateBatchInput('namePattern', '^photo$')
 	modal.invalidateBatchInput('nameReplace', 'cover')
-	await modal.matchImageNames(table as unknown as HTMLElement)
+	await modal.matchImageNames(tbody)
 
 	readBinary.mockResolvedValue(bytes('RIFF\x00\x00\x00\x00WEBP'))
 	await modal.renameAll()
@@ -776,18 +779,11 @@ it.each([
 	events.runCommand('batch-rename-embeded-files')
 	const [modal] = plugin.modals
 	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
-	const rendered: string[] = []
-	const table = {
-		empty: () => { rendered.length = 0 },
-		createEl: (_tag: string, options: { text?: string }) => {
-			if (options.text) rendered.push(options.text)
-			return table
-		},
-	}
+	const { rendered, tbody } = createBatchPreview()
 	modal.invalidateBatchInput('namePattern', '^My Photo$')
 	modal.invalidateBatchInput('nameReplace', replacement)
-	await modal.matchImageNames(table as unknown as HTMLElement)
-	await modal.matchImageNames(table as unknown as HTMLElement)
+	await modal.matchImageNames(tbody)
+	await modal.matchImageNames(tbody)
 	expect(rendered).toContain(`${stem}.webp`)
 	expect(rendered).toContain(`assets/${stem}.webp`)
 
@@ -795,6 +791,57 @@ it.each([
 
 	expect(file.path).toBe(`assets/${stem}.webp`)
 	expect(diskContent()).toBe(renderFigure({ src: `assets/${stem}.webp`, stem, width: 80 }))
+})
+
+function createBatchPreview() {
+	const rendered: string[] = []
+	const appendText = (options?: { text?: string }) => {
+		if (options?.text) rendered.push(options.text)
+	}
+	const table = {
+		empty: () => { rendered.length = 0 },
+		createEl: () => table,
+		createSpan: appendText,
+		createDiv: appendText,
+	}
+	return { rendered, tbody: table as unknown as HTMLTableSectionElement }
+}
+
+it('keeps a stale batch preview hidden after editing a pattern during format detection', async () => {
+	const oldPath = 'assets/photo.png'
+	const harness = createBurstProductionHarness({ filePaths: [oldPath], content: `![[${oldPath}]]` })
+	const { app, plugin } = harness
+	let startRead = () => {}
+	const readStarted = new Promise<void>(resolve => { startRead = resolve })
+	let releaseRead = () => {}
+	const binary = new Promise<ArrayBuffer>(resolve => { releaseRead = () => resolve(new ArrayBuffer(0)) })
+	vi.spyOn(app.vault, 'readBinary').mockImplementation(() => {
+		startRead()
+		return binary
+	})
+	const events = await registerDownloadEvents(harness)
+	events.runCommand(patternBatchCommand)
+	const [modal] = plugin.modals
+	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
+	const { rendered, tbody } = createBatchPreview()
+	const button = { disabled: true }
+	modal.resultsTbodyEl = tbody
+	modal.renameAllButtonEl = button as HTMLButtonElement
+	modal.invalidateBatchInput('namePattern', '^photo$')
+	modal.invalidateBatchInput('nameReplace', 'old-preview')
+
+	const scan = modal.matchImageNames(tbody)
+	await readStarted
+	modal.invalidateBatchInput('nameReplace', 'new-preview')
+	releaseRead()
+	await scan
+
+	expect(rendered).toHaveLength(0)
+	expect(button.disabled).toBe(true)
+
+	await modal.matchImageNames(tbody)
+	expect(rendered).toEqual(['photo.png', oldPath, 'new-preview.png', 'assets/new-preview.png'])
+	expect(button.disabled).toBe(false)
 })
 
 beforeEach(() => {
@@ -835,24 +882,6 @@ describe('attachment bursts', () => {
 		expect(diskContent()).toBe(`${excluded}\n${figure}`)
 	})
 
-	it.each([
-		['Wikilink', '[[assets/linked.png]]'],
-		['Markdown link', '[Image](assets/linked.png)'],
-	] as const)('treats cancel as successful for an ordinary image %s', async (_label, ordinaryLink) => {
-		const paths = ['assets/linked.png', 'assets/embedded.png']
-		const content = `${ordinaryLink}\n![[${paths[1]}]]`
-		const harness = createBurstProductionHarness({ filePaths: paths, content, imageOutput: 'html' })
-		const { editor, files, plugin } = harness
-		plugin.settings.imageNamePattern = 'rename'
-		chooseRename({ action: 'cancel', applyToRemaining: true })
-
-		await runCreateBurst(harness, files, false)
-
-		expect(editor.getValue()).toContain(ordinaryLink)
-		expect(editor.getValue().match(/<figure style="text-align: center;">/g)).toHaveLength(1)
-		expect(noticeMessages).toEqual([])
-	})
-
 	it('renames an ordinary link to a non-image attachment', async () => {
 		const paths = ['assets/report.pdf', 'assets/second.png']
 		const content = `[Report](${paths[0]})\n![[${paths[1]}]]`
@@ -867,11 +896,12 @@ describe('attachment bursts', () => {
 		expect(editor.getValue()).toContain('[Report](assets/report-renamed.pdf)')
 	})
 
-	it('retargets an ordinary image link without converting it to a figure', async () => {
-		const oldPath = 'assets/linked.png'
-		const content = `[Image](${oldPath})`
+	it.each([
+		['Wikilink', '[[assets/linked.png]]', '[[assets/renamed.png]]'],
+		['Markdown link', '[Image](assets/linked.png)', '[Image](assets/renamed.png)'],
+	])('retargets an ordinary image %s without converting it to a figure', async (_label, content, expected) => {
 		const harness = createBurstProductionHarness({
-			filePaths: [oldPath], content, imageOutput: 'html',
+			filePaths: ['assets/linked.png'], content, imageOutput: 'html',
 		})
 		const { editor, files: [file], plugin } = harness
 
@@ -879,7 +909,8 @@ describe('attachment bursts', () => {
 		await runCreateBurst(harness, [file], true)
 
 		expect(file.path).toBe('assets/renamed.png')
-		expect(editor.getValue()).toBe('[Image](assets/renamed.png)')
+		expect(editor.getValue()).toBe(expected)
+		expect(noticeMessages).toEqual([])
 	})
 
 	it('renames every attachment in order when one modal choice applies to all remaining files', async () => {
@@ -983,9 +1014,12 @@ describe('attachment bursts', () => {
 
 		await runCreateBurst(harness, files, false)
 
-		expect(files.map(file => file.extension)).toEqual(['gif', 'svg', 'png', 'jpeg'])
-		expect(files.every(file => isImageExtension(file.extension, plugin.attachmentTypes))).toBe(true)
-		expect(editor.getValue().match(/<figure style="text-align: center;">/g)).toHaveLength(paths.length)
+		expect(editor.getValue()).toBe([
+			renderFigure({ src: 'assets/animated.gif', stem: 'animated', width: 80 }),
+			renderFigure({ src: 'assets/diagram.svg', stem: 'diagram', width: 80 }),
+			renderFigure({ src: 'assets/hero.png', stem: 'hero', width: 80 }),
+			renderFigure({ src: 'assets/photo.jpeg', stem: 'photo', width: 80 }),
+		].join('\n\n'))
 	})
 
 	it.each([
@@ -1118,22 +1152,6 @@ it('renames only embedded files present in the index after saving the Source vie
 	expect(files.map(file => file.path)).toEqual(['assets/source.png', 'assets/code.png', 'assets/indented.png', 'assets/unindexed.png'])
 })
 
-it('makes an overlapping batch scan wait for the first save to be indexed', async () => {
-	const content = '![[assets/old.png]]'
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
-	const { files: [file] } = harness
-	const events = await registerDownloadEvents(harness)
-
-	events.runCommand('batch-rename-all-images')
-	await settle()
-	events.runCommand('batch-rename-all-images')
-	await settle()
-	expect(file.path).toBe('assets/old.png')
-	events.index(content)
-
-	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
-})
-
 it('gives overlapping batch scans in either mode one save, one index wait and the same result', async () => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
@@ -1144,14 +1162,18 @@ it('gives overlapping batch scans in either mode one save, one index wait and th
 	const events = await registerDownloadEvents(harness)
 	const readingView = Object.assign(new MockMarkdownView(), { file: sourceFile, getMode: () => 'preview' }) as unknown as MarkdownView
 
-	const scans = [plugin.scanBatchAttachments(view, sourceFile), plugin.scanBatchAttachments(view, sourceFile)]
+	const rename = plugin.batchRenameAllImages()
+	const sourceScan = plugin.scanBatchAttachments(view, sourceFile)
 	await settle()
-	scans.push(plugin.scanBatchAttachments(readingView, sourceFile))
+	const readingScan = plugin.scanBatchAttachments(readingView, sourceFile)
 	releaseRead()
 	await settle()
+	expect(file.path).toBe('assets/old.png')
 	events.index(content)
 
-	expect(await Promise.all(scans)).toEqual([[file], [file], [file]])
+	expect(await Promise.all([sourceScan, readingScan])).toEqual([[file], [file]])
+	await rename
+	expect(file.path).toBe('assets/source.png')
 	expect(save).toHaveBeenCalledTimes(1)
 })
 
@@ -1598,10 +1620,10 @@ it.each(['before preview', 'during save', 'during read', 'before confirmation', 
 		if (scenario === 'during save') vi.spyOn(view, 'save').mockImplementation(async () => { navigate() })
 		if (scenario === 'during read') vi.spyOn(app.vault, 'read').mockImplementation(async () => { navigate(); return content })
 
-		const table = { empty() {}, createEl: () => table }
+		const { tbody } = createBatchPreview()
 		modal.invalidateBatchInput('namePattern', '^old$')
 		modal.invalidateBatchInput('nameReplace', scenario === 'empty replacement' ? '...' : 'new')
-		await modal.matchImageNames(table as unknown as HTMLElement)
+		await modal.matchImageNames(tbody)
 		if (scenario === 'before confirmation') navigate()
 		if (scenario === 'removed embed') await app.vault.process(sourceFile, () => '')
 		await modal.renameAll()

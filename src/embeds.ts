@@ -226,5 +226,5 @@ export function logicalPath(path: string): string {
 
 function hasFilename(path: string): boolean {
 	const decoded = logicalPath(path)
-	return decoded.length > 0 && !decoded.endsWith('/') && decoded.split('/').pop() !== ''
+	return decoded.length > 0 && !decoded.endsWith('/')
 }

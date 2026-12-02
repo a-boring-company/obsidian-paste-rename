@@ -24,11 +24,10 @@ function figureBoundarySuffix(after: string, fallbackLineEnding: string): string
 
 export function replaceAttachmentReferenceWithFigure(
 	content: string,
-	candidate: { start: number; end: number; original: string },
+	start: number,
+	end: number,
 	figure: string,
 ): string {
-	const { start, end, original } = candidate
-	if (content.slice(start, end) !== original) return content
 	const lineStart = content.lastIndexOf('\n', start - 1) + 1
 	const before = content.slice(0, start)
 	const after = content.slice(end)
