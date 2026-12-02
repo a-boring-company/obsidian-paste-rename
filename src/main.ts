@@ -365,11 +365,16 @@ export default class PasteRenamePlugin extends Plugin {
 				if (!this.isCurrent(generation)) return text
 				let result = text
 				for (const reference of this.createReferences(text, null).reverse()) {
-					if (reference.inLinkLabel || !reference.original.startsWith('!') || /[\r\n]/.test(reference.original)) continue
+					if (!reference.original.startsWith('!')) continue
+					const { outerLink } = reference
+					if (outerLink && (reference.start !== outerLink.start + 1 || reference.end !== outerLink.labelEnd)) continue
+					const { start, end } = outerLink ?? reference
+					const original = text.slice(start, end)
+					if (/[\r\n]/.test(original)) continue
 					const file = resolve(reference.link)
 					if (!file || !completed.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-					result = replaceAttachmentReferenceWithFigure(result, reference, figure)
+					result = replaceAttachmentReferenceWithFigure(result, { start, end, original }, figure)
 				}
 				return result
 			})

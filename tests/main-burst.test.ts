@@ -339,7 +339,7 @@ it.each([
 		const paths = Array.from({ length: 8 }, (_, i) => `assets/download-${i}.png`)
 		const note = (embeds: string[]) => embeds.map((embed, i) => `Paragraph ${i + 1}.\n\n${embed}`).join('\n\n') + '\n\nClosing paragraph.\n'
 		const image = (destination: string, i: number) => linked
-			? `[${i === 0 ? '\n' : ''}![](${destination})](https://example.invalid/full/${paths[i]})`
+			? `[![](${destination})](https://example.invalid/full/${paths[i]})`
 			: `![](${destination})`
 		const remote = note(paths.map((path, i) => image(`https://example.invalid/${path}`, i)))
 		const local = note(paths.map(image))
@@ -400,9 +400,8 @@ it.each([
 		await vi.runAllTimersAsync()
 		const renamed = paths.map((_, i) => `assets/source${i ? `-${i}` : ''}.webp`)
 		expect(files.map(file => file.path)).toEqual(renamed)
-		const expected = note(renamed.map((path, i) => linked
-			? image(path, i)
-			: renderFigure({ src: path, stem: i ? `source-${i}` : 'source', width: 80 }),
+		const expected = note(renamed.map((path, i) =>
+			renderFigure({ src: path, stem: i ? `source-${i}` : 'source', width: 80 }),
 		))
 		expect(harness.diskContent()).toBe(expected)
 		expect(editor.getValue()).toBe(expected)
@@ -486,6 +485,23 @@ it('renames a live ordinary attachment link before indexing', async () => {
 
 	expect(file.path).toBe('assets/source.zip')
 	expect(editor.getValue()).toBe('[Report](assets/source.zip)')
+})
+
+it.each([
+	['extra label text', '[![](assets/photo.png) caption](https://example.invalid/full)'],
+	['a multiline label', '[\n![](assets/photo.png)](https://example.invalid/full)'],
+	['a multiline destination', '[![](assets/photo.png)](\nhttps://example.invalid/full)'],
+	['indentation', ' [![](assets/photo.png)](https://example.invalid/full)'],
+])('keeps a linked image in Markdown when it has %s', async (_context, content) => {
+	const filePath = 'assets/photo.png'
+	const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({ filePaths: [filePath], content })
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
+	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'rename', name: 'renamed', applyToRemaining: false })
+
+	await plugin.processRenameBurst([{ ...request(file, sourceFile), autoRename: false }], 0)
+
+	expect(file.path).toBe('assets/renamed.png')
+	expect(diskContent()).toBe(content.replace(filePath, file.path))
 })
 
 it.each([

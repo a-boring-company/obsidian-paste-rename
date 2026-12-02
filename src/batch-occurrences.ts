@@ -2,11 +2,12 @@ import type { EmbedCache, ReferenceCache } from 'obsidian'
 
 import { extractGeneratedDestination } from './attachment-links'
 import { extractReferencePath } from './embeds'
+import type { ReferencePath } from './embeds'
 
 export interface CachedEmbedOccurrence {
 	link: string
 	original: string
-	inLinkLabel?: true
+	outerLink?: ReferencePath['outerLink']
 	start: number
 	end: number
 	destinationStart: number
