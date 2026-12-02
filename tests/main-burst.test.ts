@@ -498,7 +498,7 @@ it.each([
 it('leaves an unlinked attachment alone and drops a pending attachment when every note open at its creation closes', async () => {
 	const paths = ['assets/unlinked.png', 'assets/closed.png']
 	const harness = createBurstProductionHarness({ filePaths: paths, content: '' })
-	const { app, editor, files, plugin } = harness
+	const { app, editor, editorSession, files, plugin } = harness
 	const events = await registerDownloadEvents(harness)
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'Note', isMeaningful: true })
 	plugin.settings.autoRename = true
@@ -509,10 +509,11 @@ it('leaves an unlinked attachment alone and drops a pending attachment when ever
 	await new Promise<void>(resolve => setImmediate(resolve))
 	expect(files.map(file => file.path)).toEqual(paths)
 
-	const openLeaves = app.workspace.getLeavesOfType
-	Object.assign(app.workspace, { getLeavesOfType: () => [] })
+	const sourceLeaves = [{ view: editorSession.view }]
+	const noLeaves: typeof sourceLeaves = []
+	Object.assign(app.workspace, { getLeavesOfType: () => noLeaves })
 	events.layoutChange()
-	Object.assign(app.workspace, { getLeavesOfType: openLeaves })
+	Object.assign(app.workspace, { getLeavesOfType: () => sourceLeaves })
 	const local = `![](${paths[1]})`
 	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: local }] })
 	events.index(local)
