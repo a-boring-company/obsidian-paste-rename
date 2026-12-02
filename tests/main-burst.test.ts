@@ -304,19 +304,25 @@ it('renames a property-only attachment created after its link was indexed', asyn
 	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
 })
 
-it('leaves an attachment pending when its indexed property was removed from the open note', async () => {
+it('waits for a link when the indexed property was removed from the open note', async () => {
 	const filePath = 'assets/cover.png'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content: '---\ntitle: Note\n---' })
-	const { app, files: [file], plugin } = harness
+	const { app, files: [file], plugin, sourceFile } = harness
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.autoRename = true
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks: [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }] })
+	plugin.settings.imageNamePattern = 'renamed'
+	const frontmatterLinks = [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }]
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks })
 
 	events.create(file)
 	await new Promise<void>(resolve => setImmediate(resolve))
-
 	expect(file.path).toBe(filePath)
-	expect(plugin.pendingRenameRequests.map(request => request.file)).toEqual([file])
+
+	const content = `---\ncover: "[[${filePath}]]"\n---`
+	await app.vault.process(sourceFile, () => content)
+	events.index(content, { frontmatterLinks })
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
 })
 
 it('renames an attachment in Reading view when its link was indexed before the file arrived', async () => {
