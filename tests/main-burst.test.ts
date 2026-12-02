@@ -741,11 +741,11 @@ it('repairs a mismatched extension in the instant batch command', async () => {
 	expect(diskContent()).toBe(renderFigure({ src: 'assets/Note.webp', stem: 'Note', width: 80 }))
 })
 
-it('confirms a batch dialog with the format of a file changed after the preview', async () => {
+it('confirms a batch dialog with the format read at confirmation, not the preview', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '![[assets/photo.png]]' })
 	const { app, files: [file], plugin } = harness
 	const bytes = (text: string) => Uint8Array.from(text, character => character.charCodeAt(0)).buffer
-	const readBinary = vi.spyOn(app.vault, 'readBinary').mockResolvedValue(bytes('RIFF\x00\x00\x00\x00WEBP'))
+	const readBinary = vi.spyOn(app.vault, 'readBinary').mockRejectedValue(new Error('busy'))
 	const events = await registerDownloadEvents(harness)
 	events.runCommand(patternBatchCommand)
 	const [modal] = plugin.modals
@@ -755,11 +755,10 @@ it('confirms a batch dialog with the format of a file changed after the preview'
 	modal.invalidateBatchInput('nameReplace', 'cover')
 	await modal.matchImageNames(table as unknown as HTMLElement)
 
-	readBinary.mockResolvedValue(bytes('\xff\xd8\xff\xe0'))
-	file.stat.mtime += 1
+	readBinary.mockResolvedValue(bytes('RIFF\x00\x00\x00\x00WEBP'))
 	await modal.renameAll()
 
-	expect(file.path).toBe('assets/cover.jpeg')
+	expect(file.path).toBe('assets/cover.webp')
 })
 
 it.each([

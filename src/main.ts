@@ -407,23 +407,21 @@ export default class PasteRenamePlugin extends Plugin {
 			return
 		}
 		const extensions = new Map<TFile, { mtime: number; extension: Promise<string> }>()
-		const extensionOf = (file: TFile) => {
-			const cached = extensions.get(file)
-			if (cached?.mtime === file.stat.mtime) return cached.extension
-			const extension = this.renameExtension(file)
-			extensions.set(file, { mtime: file.stat.mtime, extension })
-			return extension
-		}
 		const modal = new ImageBatchRenameModal(
 			this.app,
 			() => this.scanBatchAttachments(view, sourceFile),
 			async tasks => {
 				const files = await this.scanBatchAttachments(view, sourceFile)
-				// A file can change while the dialog is open, so confirm with its current format.
-				const current = await Promise.all(tasks.map(async task => ({ ...task, extension: await extensionOf(task.file) })))
-				if (files) await this.renameBatch(sourceFile, current, new Set(files))
+				// A file can change or become readable while the dialog is open, so the rename detects its format again.
+				if (files) await this.renameBatch(sourceFile, tasks, new Set(files))
 			},
-			extensionOf,
+			file => {
+				const cached = extensions.get(file)
+				if (cached?.mtime === file.stat.mtime) return cached.extension
+				const extension = this.renameExtension(file)
+				extensions.set(file, { mtime: file.stat.mtime, extension })
+				return extension
+			},
 			() => {
 				this.modals = this.modals.filter(open => open !== modal)
 			},
@@ -502,11 +500,11 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async renameBatch(
 		sourceFile: TFile,
-		tasks: readonly { file: TFile; stem: string; extension?: string }[],
+		tasks: readonly { file: TFile; stem: string }[],
 		attachments: ReadonlySet<TFile>,
 	) {
 		const renamed = new Map<TFile, { oldPath: string; oldStem: string }>()
-		for (const { file, stem, extension } of tasks) {
+		for (const { file, stem } of tasks) {
 			if (this.unloaded) break
 			if (!attachments.has(file) || this.getExactVaultFile(file.path) !== file) {
 				new Notice(`Could not revalidate ${file.name} in the active note`)
@@ -514,8 +512,7 @@ export default class PasteRenamePlugin extends Plugin {
 			}
 			const oldPath = file.path
 			const oldStem = file.basename
-			const finalExtension = extension ?? await this.renameExtension(file)
-			const proceed = await this.renameFile(file, stem, finalExtension, true, () => !this.unloaded)
+			const proceed = await this.renameFile(file, stem, await this.renameExtension(file), true, () => !this.unloaded)
 			if (file.path !== oldPath) renamed.set(file, { oldPath, oldStem })
 			if (!proceed) break
 		}
