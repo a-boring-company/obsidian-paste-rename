@@ -6,6 +6,7 @@ import { extractReferencePath } from './embeds'
 export interface CachedEmbedOccurrence {
 	link: string
 	original: string
+	inLinkLabel?: true
 	start: number
 	end: number
 	destinationStart: number

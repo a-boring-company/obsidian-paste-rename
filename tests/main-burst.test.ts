@@ -327,15 +327,26 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 	}
 }
 
-it.each(['during download', 'after rewrite', 'automatic'])('renames and converts all eight downloads with %s rename decisions', async timing => {
+it.each([
+	{ timing: 'during download', linked: false, diskFirst: false },
+	{ timing: 'after rewrite', linked: false, diskFirst: true },
+	{ timing: 'automatic', linked: false, diskFirst: false },
+	{ timing: 'after rewrite', linked: true, diskFirst: true },
+])('renames all eight downloads with $timing decisions (linked: $linked)', async ({ timing, linked, diskFirst }) => {
 	vi.useFakeTimers()
 	vi.stubGlobal('window', globalThis)
 	try {
 		const paths = Array.from({ length: 8 }, (_, i) => `assets/download-${i}.png`)
 		const note = (embeds: string[]) => embeds.map((embed, i) => `Paragraph ${i + 1}.\n\n${embed}`).join('\n\n') + '\n\nClosing paragraph.\n'
-		const remote = note(paths.map(path => `![](https://example.invalid/${path})`))
-		const local = note(paths.map(path => `![](${path})`))
-		const harness = createBurstProductionHarness({ filePaths: paths, content: remote, deferModify: true })
+		const image = (destination: string, i: number) => linked
+			? `[${i === 0 ? '\n' : ''}![](${destination})](https://example.invalid/full/${paths[i]})`
+			: `![](${destination})`
+		const remote = note(paths.map((path, i) => image(`https://example.invalid/${path}`, i)))
+		const local = note(paths.map(image))
+		// Linked images must still be found after the first rename makes the index stale.
+		const harness = createBurstProductionHarness({
+			filePaths: paths, content: remote, deferModify: true, recordMetadataOnProcess: !linked,
+		})
 		const { app, editor, files, plugin, sourceFile } = harness
 		const events = await registerDownloadEvents(harness)
 		plugin.settings.autoRename = timing === 'automatic'
@@ -369,21 +380,34 @@ it.each(['during download', 'after rewrite', 'automatic'])('renames and converts
 		await vi.advanceTimersByTimeAsync(18)
 		expect(dialogText).toHaveLength(0)
 		expect(files.map(file => file.path)).toEqual(paths)
-		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: editor.offsetToPos(remote.length), text: local }] })
+		if (!diskFirst) {
+			editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: editor.offsetToPos(remote.length), text: local }] })
+		}
 		await app.vault.process(sourceFile, () => local)
 		events.index(local)
 		await vi.advanceTimersByTimeAsync(0)
+		if (diskFirst) {
+			expect(harness.diskContent()).toBe(local)
+			expect(editor.getValue()).toBe(remote)
+			expect(dialogText).toHaveLength(0)
+			await vi.advanceTimersByTimeAsync(7)
+			expect(editor.getValue()).toBe(local)
+			events.editorChange()
+			await vi.advanceTimersByTimeAsync(0)
+			expect(dialogText).toEqual([local])
+		}
 		confirm()
 		await vi.runAllTimersAsync()
 		const renamed = paths.map((_, i) => `assets/source${i ? `-${i}` : ''}.webp`)
 		expect(files.map(file => file.path)).toEqual(renamed)
-		const expected = note(renamed.map((path, i) =>
-			renderFigure({ src: path, stem: i ? `source-${i}` : 'source', width: 80 }),
+		const expected = note(renamed.map((path, i) => linked
+			? image(path, i)
+			: renderFigure({ src: path, stem: i ? `source-${i}` : 'source', width: 80 }),
 		))
 		expect(harness.diskContent()).toBe(expected)
 		expect(editor.getValue()).toBe(expected)
 		expect(dialogText).toHaveLength(timing === 'automatic' ? 0 : 8)
-		expect(dialogText.every(text => !text.includes('https://'))).toBe(true)
+		expect(dialogText.every(text => !text.includes('![](https://'))).toBe(true)
 		expect(noticeMessages).toEqual([])
 	} finally {
 		vi.useRealTimers()

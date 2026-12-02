@@ -5,6 +5,7 @@ interface EmbedPath {
 
 export interface ReferencePath extends EmbedPath {
 	image: boolean
+	inLinkLabel?: true
 	start: number
 	end: number
 	destinationStart: number
@@ -175,8 +176,30 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 	const occurrences: ReferencePath[] = []
 	for (let index = 0; index < value.length; index++) {
 		const reference = parseReferenceAt(value, index)
-		if (reference && hasFilename(reference.path)) {
-			occurrences.push(reference)
+		if (!reference) continue
+		const markdownLink = reference.kind === 'markdown' && !reference.image
+		const hasPath = hasFilename(reference.path)
+		if (hasPath) occurrences.push(reference)
+		if (markdownLink) {
+			const labelStart = index + 1
+			const label = value.slice(labelStart, findDelimitedEnd(value, index, '[', ']'))
+			for (let offset = 0; offset < label.length; offset++) {
+				if (label[offset] === '\\') {
+					offset++
+					continue
+				}
+				if (label[offset] !== '!') continue
+				const embed = parseReferenceAt(label, offset)
+				if (!embed || !hasFilename(embed.path)) continue
+				occurrences.push({
+					...embed, inLinkLabel: true,
+					start: labelStart + embed.start, end: labelStart + embed.end,
+					destinationStart: labelStart + embed.destinationStart, destinationEnd: labelStart + embed.destinationEnd,
+				})
+				offset = embed.end - 1
+			}
+		}
+		if (markdownLink || hasPath) {
 			index = reference.end - 1
 		}
 	}
