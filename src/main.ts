@@ -220,9 +220,10 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	getOpenMarkdownView(file: TFile): MarkdownView | undefined {
-		return this.app.workspace.getLeavesOfType('markdown')
+		const views = this.app.workspace.getLeavesOfType('markdown')
 			.map(leaf => leaf.view as MarkdownView)
-			.find(view => view.file === file)
+			.filter(view => view.file === file)
+		return views.find(view => view.getMode() === 'source') ?? views[0]
 	}
 
 	dropClosedRequests() {
@@ -344,16 +345,10 @@ export default class PasteRenamePlugin extends Plugin {
 				if (!current()) break burst
 				const { file, extension } = tasks[Number(decision.id)]
 				const oldPath = file.path
-				const text = await this.app.vault.read(sourceFile)
-				if (!current()) break burst
 				if (this.getExactVaultFile(oldPath) !== file) {
 					skipped++
 					continue
 				}
-				const exact = this.metadataLedger.exact(sourceFile.path, text)
-				const references = this.createReferences(text, exact)
-				if (!references.some(reference => resolve(reference.link) === file)
-					&& !exact?.frontmatterLinks?.some(reference => resolve(reference.link) === file)) continue
 				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, extension, false, current)) {
 					if (file.path === oldPath) skipped++
 					else renamedButUnsynchronized++

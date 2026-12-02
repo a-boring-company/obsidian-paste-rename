@@ -365,6 +365,46 @@ it.each([
 	expect(file.basename).toBe('renamed')
 })
 
+it('renames every property-only download when the note is not reindexed between renames', async () => {
+	const filePaths = ['assets/cover.png', 'assets/banner.png']
+	const harness = createBurstProductionHarness({ filePaths, content: '', recordMetadataOnProcess: false })
+	const { app, files, plugin, sourceFile } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+	const content = '---\ncover: "[[assets/cover.png]]"\nbanner: "[[assets/banner.png]]"\n---'
+	const frontmatterLinks = [
+		{ key: 'cover', link: filePaths[0], original: `[[${filePaths[0]}]]` },
+		{ key: 'banner', link: filePaths[1], original: `[[${filePaths[1]}]]` },
+	]
+
+	for (const file of files) events.create(file)
+	await app.vault.process(sourceFile, () => content)
+	events.index(content, { frontmatterLinks } as CachedMetadata)
+
+	await vi.waitFor(() => expect(files.map(file => file.path)).not.toContain(filePaths[1]))
+	expect(files.map(file => file.path)).not.toContain(filePaths[0])
+	expect(harness.diskContent()).toBe(`---\ncover: "[[${files[0].path}]]"\nbanner: "[[${files[1].path}]]"\n---`)
+})
+
+it('wakes a paste from the Source pane when a Reading pane of the same note is listed first', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/pasted.png'], content: '' })
+	const { app, editor, editorSession, files: [file], plugin, sourceFile } = harness
+	const events = await registerDownloadEvents(harness)
+	const readingView = { file: sourceFile, editor: { getValue: () => '' }, getMode: () => 'preview', save: vi.fn() }
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view: readingView }, { view: editorSession.view }] })
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+
+	events.create(file)
+	const start = { line: 0, ch: 0 }
+	editor.transaction({ changes: [{ from: start, to: start, text: '![[assets/pasted.png]]' }] })
+	events.editorChange()
+
+	await vi.waitFor(() => expect(file.basename).toBe('renamed'))
+	expect(readingView.save).not.toHaveBeenCalled()
+})
+
 it.each([
 	{ timing: 'during download', linked: false, diskFirst: false, preview: false },
 	{ timing: 'after rewrite', linked: false, diskFirst: true, preview: false },
