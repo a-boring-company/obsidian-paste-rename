@@ -38,16 +38,6 @@ export function mapCachedOccurrencesByTargetPath<T extends { path: string }>(
 type CachedReference = Pick<ReferenceCache, 'link' | 'original' | 'position'>
 type CachedEmbedInput = Pick<EmbedCache, 'link' | 'original' | 'position'> | CachedEmbedOccurrence
 
-function offsetAt(value: string, line: number, ch: number): number {
-	let offset = 0
-	for (let currentLine = 0; currentLine < line; currentLine++) {
-		const newline = value.indexOf('\n', offset)
-		if (newline < 0) return value.length
-		offset = newline + 1
-	}
-	return Math.min(value.length, offset + ch)
-}
-
 export function cacheEmbedOccurrences(
 	content: string,
 	embeds: readonly Pick<EmbedCache, 'link' | 'original' | 'position'>[],
@@ -61,8 +51,12 @@ export function cacheReferenceOccurrences(
 ): CachedEmbedOccurrence[] {
 	const occurrences: CachedEmbedOccurrence[] = []
 	const seen = new Set<string>()
+	// Index line starts once, so each reference costs O(1) instead of a scan from the top of the note.
+	const lineStarts = [0]
+	for (let newline = content.indexOf('\n'); newline >= 0; newline = content.indexOf('\n', newline + 1)) lineStarts.push(newline + 1)
 	for (const embed of references) {
-		const start = offsetAt(content, embed.position.start.line, embed.position.start.col)
+		const { line, col } = embed.position.start
+		const start = line < lineStarts.length ? Math.min(content.length, lineStarts[line] + col) : content.length
 		if (content.slice(start, start + embed.original.length) !== embed.original) continue
 		const parsed = extractReferencePath(embed.original)
 		if (!parsed) continue
