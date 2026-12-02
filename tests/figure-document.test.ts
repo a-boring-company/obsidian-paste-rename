@@ -32,6 +32,12 @@ it.each(['\n', '\r\n'])('identifies each of two figures one line apart in one HT
 	])
 })
 
+it('identifies a canonical figure next to an edited one in the same HTML section', () => {
+	const first = renderFigure({ src: 'assets/old.png', stem: 'old', width: 40 })
+	const text = first + '\n' + renderFigure({ src: 'assets/old.png', stem: 'old', width: 90 }).replace('<figure style="text-align: center;">', '<figure>')
+	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([{ start: 0, end: first.length, path: 'assets/old.png', width: 40 }])
+})
+
 it.each(['code', 'yaml', 'list', 'blockquote'])('ignores canonical-looking figures when indexed in a %s section', type => {
 	const figure = renderFigure({ src: 'assets/image.png', stem: 'image' })
 	expect(indexedFigures(figure, section(type, 0, figure.length))).toEqual([])
@@ -44,6 +50,7 @@ it.each([
 	['a directory source', (figure: string) => figure.replace('assets/old.png', 'assets/')],
 	['an unsupported width', (figure: string) => figure.replace('width: 80%;', 'width: 0%;')],
 	['an HTML comment', (figure: string) => '<!--\n' + figure + '\n-->'],
+	['an HTML comment around three figures', (figure: string) => `<!--\n${figure}\n${figure}\n${figure}\n-->`],
 ])('leaves an HTML section unowned when it has %s', (_label, change) => {
 	const text = change(renderFigure({ src: 'assets/old.png', stem: 'old', width: 80 }))
 	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([])

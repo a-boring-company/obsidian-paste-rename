@@ -20,10 +20,13 @@ export function indexedFigures(text: string, cache: CachedMetadata | null | unde
 	const blocks: Array<{ start: number; block: string }> = []
 	for (const section of cache?.sections ?? []) {
 		if (section.type !== 'html') continue
-		// Figures one line apart share an HTML section.
 		let start = section.position.start.offset
-		for (const part of text.slice(start, section.position.end.offset).replace(/[\r\n]+$/, '').split(/(?<=<\/figure>)(\r?\n)(?=<figure )/)) {
-			if (!/^\r?\n$/.test(part)) blocks.push({ start, block: part })
+		const html = text.slice(start, section.position.end.offset).replace(/[\r\n]+$/, '')
+		// A comment hides every figure in its section; figures one line apart share a section.
+		if (html.includes('<!--')) continue
+		for (const part of html.split(/(?=\r?\n<figure[\s>])/)) {
+			const lineBreak = /^\r?\n/.exec(part)?.[0].length ?? 0
+			blocks.push({ start: start + lineBreak, block: part.slice(lineBreak) })
 			start += part.length
 		}
 	}
