@@ -365,7 +365,7 @@ export default class PasteRenamePlugin extends Plugin {
 				if (!this.isCurrent(generation)) return text
 				let result = text
 				for (const reference of this.createReferences(text, null).reverse()) {
-					if (!reference.original.startsWith('!')) continue
+					if (!reference.original.startsWith('!') || /[\r\n]/.test(reference.original)) continue
 					const file = resolve(reference.link)
 					if (!file || !completed.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
@@ -503,13 +503,12 @@ export default class PasteRenamePlugin extends Plugin {
 		sourceFile: TFile,
 		session: BatchEditorSession<Editor, MarkdownView>,
 		generation: number,
-		notify = true,
 	): Promise<BatchSourceSnapshot | null> {
 		const prepared = await this.prepareBatchSourceExact(sourceFile, session, generation)
 		if (prepared.snapshot || !this.isCurrent(generation)) return prepared.snapshot
-		if (notify && prepared.failure === 'capture') new Notice('Could not capture the active note editor')
-		else if (notify && prepared.failure === 'read') new Notice('Could not read the active note before batch rename')
-		else if (notify && (prepared.failure === 'synchronize' || prepared.failure === 'rollback')) new Notice('Could not synchronize the active note before batch rename')
+		if (prepared.failure === 'capture') new Notice('Could not capture the active note editor')
+		else if (prepared.failure === 'read') new Notice('Could not read the active note before batch rename')
+		else if (prepared.failure === 'synchronize' || prepared.failure === 'rollback') new Notice('Could not synchronize the active note before batch rename')
 		return null
 	}
 
@@ -594,12 +593,11 @@ export default class PasteRenamePlugin extends Plugin {
 		sourceFile: TFile,
 		editorSession: BatchEditorSession<Editor, MarkdownView>,
 		generation = this.cancellation.generation,
-		notify = true,
 		extension?: string,
 	): Promise<ExactBurstMutationStatus> {
 		const finalExtension = extension ?? await this.renameExtension(file)
 		if (!this.isCurrent(generation)) return 'not-applied'
-		const prepared = await this.prepareBatchSource(sourceFile, editorSession, generation, notify)
+		const prepared = await this.prepareBatchSource(sourceFile, editorSession, generation)
 		if (!prepared || !this.isCurrent(generation)) return 'not-applied'
 		const freshGroups = groupCachedAttachments<TFile>(
 			prepared.content,
@@ -616,19 +614,19 @@ export default class PasteRenamePlugin extends Plugin {
 			file.path,
 			link => this.getExactVaultFile(link),
 		)) {
-			if (notify && this.isCurrent(generation)) new Notice(`Could not revalidate ${file.name} in the active note`)
+			if (this.isCurrent(generation)) new Notice(`Could not revalidate ${file.name} in the active note`)
 			return 'not-applied'
 		}
 		const oldOccurrences = prepared.references.filter(occurrence =>
 			this.app.metadataCache.getFirstLinkpathDest(occurrence.link, sourceFile.path)?.path === file.path)
 		const oldPath = file.path
 		const oldStem = file.basename
-		const renamedFile = await this.renameFile(file, stem, finalExtension, notify, () => this.isCurrent(generation))
+		const renamedFile = await this.renameFile(file, stem, finalExtension, true, () => this.isCurrent(generation))
 		if (!renamedFile) return file.path === oldPath ? 'not-applied' : 'renamed-but-unsynchronized'
 		if (!this.isCurrent(generation)) return 'renamed-but-unsynchronized'
 		if (file.path === oldPath) return 'success'
 		const synchronizationFailure = (): ExactBurstMutationStatus => {
-			if (notify && this.isCurrent(generation)) new Notice(`Renamed ${file.name}, but references could not be synchronized`)
+			if (this.isCurrent(generation)) new Notice(`Renamed ${file.name}, but references could not be synchronized`)
 			return 'renamed-but-unsynchronized'
 		}
 		const currentOccurrences = this.retargetReferences(file, sourceFile, oldOccurrences)
@@ -752,7 +750,7 @@ export default class PasteRenamePlugin extends Plugin {
 		generation = this.cancellation.generation,
 		extension?: string,
 	): Promise<boolean> {
-		return (await this.renameBatchAttachmentOutcome(file, stem, sourceFile, editorSession, generation, true, extension)) === 'success'
+		return (await this.renameBatchAttachmentOutcome(file, stem, sourceFile, editorSession, generation, extension)) === 'success'
 	}
 
 	async waitForBatchEditorContent(

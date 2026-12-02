@@ -484,10 +484,11 @@ it.each([
 	expect(diskContent()).toBe([excluded, figure].join('\n\n'))
 })
 
-it('preserves an unfinished wiki embed and intervening prose when converting after cancel', async () => {
-	const filePath = 'assets/photo.png'
-	const prefix = '![[assets/photo.png|unfinished caption\n\nKeep this paragraph.\n\n'
-	const content = prefix + '![[assets/photo.png]]'
+it.each([
+	['wiki', 'assets/photo.png', '![[assets/photo.png|unfinished caption\n\nKeep this paragraph.\n\n', '![[assets/photo.png]]'],
+	['Markdown', 'photo.png', '![Draft\n\nKeep this paragraph.\n\n](photo.png)\n\n', '![](photo.png)'],
+])('preserves multiline %s text when converting a single-line embed after cancel', async (_kind, filePath, prefix, embed) => {
+	const content = prefix + embed
 	const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({ filePaths: [filePath], content })
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
 	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
@@ -846,7 +847,7 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 			return result
 		})
 
-		const outcome = await plugin.renameBatchAttachmentOutcome(file, 'new', sourceFile, editorSession, 0, false)
+		const outcome = await plugin.renameBatchAttachmentOutcome(file, 'new', sourceFile, editorSession, 0)
 
 		expect(outcome).toBe('renamed-but-unsynchronized')
 		expect(file.path).toBe('assets/new.png')
@@ -930,7 +931,7 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 			return true
 		})
 
-		const result = await plugin.renameBatchAttachmentOutcome(file, 'new', sourceFile, editorSession, 0, false)
+		const result = await plugin.renameBatchAttachmentOutcome(file, 'new', sourceFile, editorSession, 0)
 
 		expect(result).toBe('success')
 		expect(editor.getValue()).toContain('<img src="assets/new.png"')
@@ -994,7 +995,7 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 		const groups = await plugin.scanBatchAttachments(sourceFile, editorSession, 0)
 		expect(groups?.map(group => group.file.path)).toEqual(['assets/image.png'])
 
-		const outcome = await plugin.renameBatchAttachmentOutcome(file, 'image', sourceFile, editorSession, 0, false)
+		const outcome = await plugin.renameBatchAttachmentOutcome(file, 'image', sourceFile, editorSession, 0)
 
 		expect(outcome).toBe('success')
 	})
