@@ -1544,6 +1544,23 @@ it('leaves a file pending when its link is removed while an earlier file of a co
 	expect(harness.plugin.pendingRenameRequests.map(request => request.file)).toEqual([second])
 })
 
+it('does not rename a batch file whose embed is removed while its format is read', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '![[assets/photo.png]]', imageOutput: 'markdown' })
+	const { app, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	let finish = () => {}
+	vi.spyOn(app.vault, 'readBinary').mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(new ArrayBuffer(0)) }))
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+	await app.vault.process(sourceFile, () => 'removed')
+	finish()
+	await settle()
+
+	expect(file.path).toBe('assets/photo.png')
+	expect(noticeMessages).toEqual(['Could not revalidate photo.png in the active note'])
+})
+
 it('checks each batch file against the note after earlier renames', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png', 'assets/two.png'], content: '![[assets/one.png]]\n![[assets/two.png]]', imageOutput: 'markdown' })
 	const { app, sourceFile, files: [one, two] } = harness

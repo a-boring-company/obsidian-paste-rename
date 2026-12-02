@@ -432,7 +432,6 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async renameFile(file: TFile, stem: string, extension: string, notify: boolean, isCurrent: () => boolean): Promise<boolean> {
 		const normalizedStem = normalizeFilenameStem(stem)
-		if (!isCurrent()) return false
 		if (!normalizedStem) {
 			if (notify) new Notice('Failed to rename attachment: new name is empty')
 			return false
@@ -539,7 +538,9 @@ export default class PasteRenamePlugin extends Plugin {
 		let index: NoteIndex | undefined
 		for (const { file, stem } of tasks) {
 			if (this.unloaded) break
-			// The note can change while earlier files are renamed, so each file is checked against the latest index.
+			// A file can change while a dialog is open, so the rename detects its format again.
+			const extension = await this.renameExtension(file)
+			// The note can change during earlier renames or the format read, so each file is checked against the latest index.
 			const scan = await this.scanBatchAttachments(view, sourceFile)
 			if (!scan) break
 			index = scan.index
@@ -548,8 +549,7 @@ export default class PasteRenamePlugin extends Plugin {
 				break
 			}
 			const oldPath = file.path
-			// A file can change while a dialog is open, so the rename detects its format again.
-			const proceed = await this.renameFile(file, stem, await this.renameExtension(file), true, () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile)))
+			const proceed = await this.renameFile(file, stem, extension, true, () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile)))
 			if (file.path !== oldPath) renamed.set(oldPath, file)
 			if (!proceed) break
 		}
