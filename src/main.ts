@@ -358,7 +358,7 @@ export default class PasteRenamePlugin extends Plugin {
 	async renameExtension(file: TFile): Promise<string> {
 		const current = file.extension
 		const extension = current.toLowerCase()
-		if (extension === 'svg' || !isImageExtension(extension, this.attachmentTypes)) return current
+		if (!isImageExtension(extension, this.attachmentTypes)) return current
 		try {
 			const detected = sniffImageExtension(await this.app.vault.readBinary(file))
 			if (detected && detected !== extension && !(detected === 'jpeg' && extension === 'jpg')
@@ -379,11 +379,15 @@ export default class PasteRenamePlugin extends Plugin {
 		const name = `${normalizedStem}.${extension}`
 		if (file.name === name) return true
 		const newName = deduplicateNewName(this.settings, normalizedStem, extension, file)
+		const oldPath = file.path
 		try {
 			await this.app.fileManager.renameFile(file, renameInPlace(file.path, newName))
 		} catch (error) {
 			console.error(`Failed to rename ${newName}`, error)
-			if (notify && isCurrent()) new Notice(`Failed to rename ${newName}: ${String(error)}`)
+			if (notify && isCurrent()) {
+				new Notice(file.path === oldPath ? `Failed to rename ${newName}: ${String(error)}`
+					: 'An attachment was renamed, but Obsidian reported an error during the rename.')
+			}
 			return false
 		}
 		return true

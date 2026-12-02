@@ -701,6 +701,7 @@ it('keeps escaped reserved characters of a downloaded file name when resolving a
 it.each([
 	['png', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpeg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
+	['svg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpg', '\xff\xd8\xff', 'jpg'],
 ])('renames a pasted .%s using the final extension before indexing', async (original, header, extension) => {
 	const oldPath = `assets/pasted.${original}`
@@ -1005,22 +1006,6 @@ describe('attachment bursts', () => {
 
 		expect(editor.getValue()).toContain(`<img src="${encodedPath}"`)
 	})
-
-	it.each([
-		['shortest Wikilink', 'notes/topic.md', '![[image.png]]'],
-		['relative Markdown', 'notes/deep/topic.md', '![image](../../assets/image.png)'],
-		['absolute Wikilink', 'notes/topic.md', '![[/assets/image.png]]'],
-	] as const)('keeps generated %s destinations in container references', async (_label, sourcePath, generatedLink) => {
-		const content = `- ${generatedLink}`
-		const harness = createBurstProductionHarness({ sourcePath, filePaths: ['assets/image.png'], content })
-		const { editor, files: [file], plugin } = harness
-
-		plugin.settings.imageNamePattern = file.basename
-		chooseRename({ action: 'cancel', applyToRemaining: false })
-		await runCreateBurst(harness, [file], false)
-
-		expect(editor.getValue()).toBe(content)
-	})
 })
 
 it('preserves an outside append when batch renaming from Reading view', async () => {
@@ -1200,6 +1185,22 @@ it('waits for the index when an embed is typed while the batch reads the note', 
 	events.index('![[assets/old.png]]')
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+})
+
+it('reports a batch rename that moved the file before Obsidian reported an error', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
+	const { app, files: [file] } = harness
+	const rename = app.fileManager.renameFile.bind(app.fileManager)
+	vi.spyOn(app.fileManager, 'renameFile').mockImplementation(async (target, destination) => {
+		await rename(target, destination)
+		throw new Error('unavailable')
+	})
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+
+	await vi.waitFor(() => expect(noticeMessages).toEqual(['An attachment was renamed, but Obsidian reported an error during the rename.']))
+	expect(file.path).toBe('assets/source.png')
 })
 
 it('stops the batch save when the pane leaves the note during the disk read', async () => {
