@@ -288,6 +288,21 @@ it('renames every property-only download when the note is not reindexed between 
 	expect(harness.diskContent()).toBe('---\ncover: "[[assets/renamed.png]]"\nbanner: "[[assets/renamed-1.png]]"\n---')
 })
 
+it('renames a property-only attachment created after its link was indexed', async () => {
+	const filePath = 'assets/cover.png'
+	const content = `---\ncover: "[[${filePath}]]"\n---`
+	const harness = createBurstProductionHarness({ filePaths: [filePath], content })
+	const { app, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	plugin.settings.imageNamePattern = 'renamed'
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks: [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }] })
+
+	events.create(file)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
+})
+
 it('wakes a paste from the Source pane when a Reading pane of the same note is listed first', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/pasted.png'], content: '' })
 	const { app, editor, view, files: [file], plugin, sourceFile } = harness
@@ -1165,6 +1180,25 @@ it.each([
 	expect(noticeMessages).toEqual([notice])
 	if (createsFile) expect(JSON.parse(disk.get(path) ?? 'null')).toEqual(DEFAULT_ATTACHMENT_TYPE_CONFIG)
 	else expect(disk.get(path)).toBe(scenario === 'invalid' ? '{invalid' : undefined)
+})
+
+it('retargets an existing figure for a completed batch rename when unloaded before the next file', async () => {
+	const figures = ['assets/old.png', 'assets/other.png'].map(src => renderFigure({ src, stem: src.slice(7, -4), width: 80 }))
+	const content = figures.join('\n\n')
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content })
+	const { app, plugin } = harness
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({})
+	const rename = app.fileManager.renameFile.bind(app.fileManager)
+	vi.spyOn(app.fileManager, 'renameFile').mockImplementation(async (file, destination) => {
+		await rename(file, destination)
+		plugin.onunload()
+	})
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+
+	expect(harness.diskContent()).toBe([renderFigure({ src: 'assets/source.png', stem: 'source', width: 80 }), figures[1]].join('\n\n'))
 })
 
 it.each(['save', 'read', 'rename', 'format', 'second file', 'figure'] as const)('stops a batch safely when unloaded during %s', async step => {

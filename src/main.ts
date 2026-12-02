@@ -227,7 +227,8 @@ export default class PasteRenamePlugin extends Plugin {
 		})
 		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
 		const targets = new Set(candidates.map(reference => resolve(reference.link)))
-		const propertyTargets = new Set(exact?.frontmatterLinks?.map(reference => resolve(reference.link)))
+		// A property link indexed before its file was created gets no new index event, so read it from the cache.
+		const propertyTargets = new Set((exact ?? this.app.metadataCache.getFileCache(sourceFile))?.frontmatterLinks?.map(reference => resolve(reference.link)))
 		const ready = requests.filter(request => targets.has(request.file) || propertyTargets.has(request.file))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
@@ -313,14 +314,13 @@ export default class PasteRenamePlugin extends Plugin {
 	async updateFigures(sourceFile: TFile, files: ReadonlySet<TFile>, renamedFigures?: ReadonlyMap<TFile, { oldPath: string; oldStem: string }>) {
 		try {
 			await this.app.vault.process(sourceFile, text => {
-				if (this.unloaded) return text
 				let result = text
 				if (renamedFigures) {
 					for (const [file, { oldPath, oldStem }] of renamedFigures) {
 						result = replaceGeneratedFigures(result, oldPath, file.path, oldStem, file.basename)
 					}
 				}
-				if (this.settings.imageOutput === 'html') {
+				if (!this.unloaded && this.settings.imageOutput === 'html') {
 					for (const reference of this.createReferences(result, null).reverse()) {
 						if (!reference.original.startsWith('!')) continue
 						const { outerLink } = reference
@@ -474,7 +474,7 @@ export default class PasteRenamePlugin extends Plugin {
 	) {
 		const renamed = new Map<TFile, { oldPath: string; oldStem: string }>()
 		for (const { file, stem, extension } of tasks) {
-			if (this.unloaded) return
+			if (this.unloaded) break
 			if (!attachments.has(file) || this.getExactVaultFile(file.path) !== file) {
 				new Notice(`Could not revalidate ${file.name} in the active note`)
 				break
@@ -482,10 +482,12 @@ export default class PasteRenamePlugin extends Plugin {
 			const oldPath = file.path
 			const oldStem = file.basename
 			const finalExtension = extension ?? await this.renameExtension(file)
-			if (!await this.renameFile(file, stem, finalExtension, true, () => !this.unloaded)) break
+			const proceed = await this.renameFile(file, stem, finalExtension, true, () => !this.unloaded)
 			if (file.path !== oldPath) renamed.set(file, { oldPath, oldStem })
+			if (!proceed) break
 		}
-		if (!this.unloaded && renamed.size) await this.updateFigures(sourceFile, new Set(renamed.keys()), renamed)
+		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload.
+		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.keys()), renamed)
 	}
 
 	getExactVaultFile(filePath: string): TFile | null {
