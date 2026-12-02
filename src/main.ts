@@ -287,8 +287,8 @@ export default class PasteRenamePlugin extends Plugin {
 		})
 		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
 		const occurrences = mapCachedOccurrencesByTargetPath(candidates, requests.map(request => request.file.path), resolve)
-		const propertyTargets = new Set(exact?.frontmatterLinks?.map(reference => resolve(reference.link)))
-		const ready = requests.filter(request => occurrences.has(request.file.path) || propertyTargets.has(request.file))
+		const indexedTargets = new Set([...exact?.frontmatterLinks ?? [], ...exact?.referenceLinks ?? []].map(reference => resolve(reference.link)))
+		const ready = requests.filter(request => occurrences.has(request.file.path) || indexedTargets.has(request.file))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
 		this.readyBursts.push(ready.map(({ file, autoRename }) => ({ file, autoRename, sourceFile })))
