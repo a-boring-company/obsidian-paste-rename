@@ -463,11 +463,12 @@ export default class PasteRenamePlugin extends Plugin {
 				this.savedNotes.set(sourceFile, (async () => {
 					const disk = await this.app.vault.cachedRead(sourceFile)
 					if (this.unloaded || view.file !== sourceFile || view.getMode() !== 'source') return
-					const text = view.editor.getValue()
-					// An index event for an earlier save must not release the wait for this one; unload releases it with no text.
-					const indexed = text === disk ? null : new Promise<void>(resolve => this.indexResolvers.set(sourceFile, indexedText => {
-						if ((indexedText ?? text) === text) resolve()
-					}))
+					// A late index of the text on disk before this save must not end the wait. Any newer text ends it, even
+					// when another writer replaced this save before indexing; unload ends it with no text.
+					const indexed = view.editor.getValue() === disk ? null
+						: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, indexedText => {
+							if (indexedText !== disk) resolve()
+						}))
 					await view.save()
 					await indexed
 				})().finally(() => {

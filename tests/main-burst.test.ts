@@ -1170,6 +1170,20 @@ it('keeps waiting when an index event for an earlier save arrives after the batc
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
+it('ends the batch index wait when another writer replaces the save before indexing', async () => {
+	const content = '![[assets/old.png]]'
+	const synced = `${content}\nSynced`
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const { files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+	events.index(synced)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+})
+
 it('waits for the index when an embed is typed while the batch reads the note', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
 	const { app, view, files: [file] } = harness
