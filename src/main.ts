@@ -80,7 +80,7 @@ export default class PasteRenamePlugin extends Plugin {
 	excludePatternError: string | null = null
 	pendingRenameRequests: PendingRenameRequest[] = []
 	readyBursts: RenameBurst[] = []
-	indexWaits = new Map<TFile, Promise<void>>()
+	savedNotes = new Map<TFile, Promise<void>>()
 	indexResolvers = new Map<TFile, () => void>()
 	processingBurst = false
 	unloaded = false
@@ -450,21 +450,25 @@ export default class PasteRenamePlugin extends Plugin {
 		if (this.unloaded || view.file !== sourceFile) return null
 		try {
 			if (view.getMode() === 'source') {
-				const dirty = view.editor.getValue() !== await this.app.vault.cachedRead(sourceFile)
 				// The index lags a save, so when the save changes the note, wait for Obsidian to index the saved text.
-				// Overlapping scans share one wait, so none reads the index before the first save is indexed.
-				if (dirty && !this.indexWaits.has(sourceFile)) {
-					this.indexWaits.set(sourceFile, new Promise<void>(resolve => this.indexResolvers.set(sourceFile, () => {
-						this.indexWaits.delete(sourceFile)
+				// Overlapping scans share one save, so they all get its result and none reads the index too early.
+				let saved = this.savedNotes.get(sourceFile)
+				if (!saved) {
+					saved = (async () => {
+						const disk = await this.app.vault.cachedRead(sourceFile)
+						const indexed = view.editor.getValue() === disk ? null
+							: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, resolve))
+						await view.save()
+						await indexed
+					})().finally(() => {
+						this.savedNotes.delete(sourceFile)
 						this.indexResolvers.delete(sourceFile)
-						resolve()
-					})))
+					})
+					this.savedNotes.set(sourceFile, saved)
 				}
-				await view.save()
-				await this.indexWaits.get(sourceFile)
+				await saved
 			}
 		} catch (error) {
-			this.indexResolvers.get(sourceFile)?.()
 			console.error('Could not save the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not save the active note before batch rename')
 			return null

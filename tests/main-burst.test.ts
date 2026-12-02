@@ -1127,42 +1127,61 @@ it('makes an overlapping batch scan wait for the first save to be indexed', asyn
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
-it('lets a batch scan whose dirty check ends after the first save share its index wait', async () => {
+it('gives batch scans started together one save and one index wait', async () => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
-	const { app } = harness
+	const { app, view, files: [file] } = harness
 	let releaseRead = () => {}
-	vi.spyOn(app.vault, 'cachedRead')
-		.mockResolvedValueOnce('')
-		.mockReturnValueOnce(new Promise(resolve => { releaseRead = () => resolve('') }))
+	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
+	const save = vi.spyOn(view, 'save')
 	const events = await registerDownloadEvents(harness)
 
-	events.runCommand('batch-rename-all-images')
-	events.runCommand('batch-rename-all-images')
+	events.runCommand(instantBatchCommand)
+	events.runCommand(instantBatchCommand)
 	await settle()
 	releaseRead()
 	await settle()
+	expect(file.path).toBe('assets/old.png')
 	events.index(content)
 
-	await vi.waitFor(() => expect(app.vault.read).toHaveBeenCalledTimes(2))
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+	expect(save).toHaveBeenCalledTimes(1)
+	expect(app.vault.read).toHaveBeenCalledTimes(2)
+})
+
+it('waits for the index when an embed is typed while the batch reads the note', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
+	const { app, view, files: [file] } = harness
+	let releaseRead = () => {}
+	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+	view.editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/old.png]]' }] })
+	releaseRead()
+	await settle()
+	expect(file.path).toBe('assets/old.png')
+	events.index('![[assets/old.png]]')
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
 it('releases the index wait when the save fails, so a later clean scan runs', async () => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
-	const { app, view, files: [file] } = harness
+	const { view, files: [file] } = harness
 	const save = view.save.bind(view)
 	vi.spyOn(view, 'save').mockRejectedValueOnce(new Error('unavailable'))
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand('batch-rename-all-images')
+	events.runCommand('batch-rename-all-images')
 	await settle()
+	expect(noticeMessages).toEqual(['Could not save the active note before batch rename', 'Could not save the active note before batch rename'])
 	await save()
-	await app.vault.cachedRead(harness.sourceFile)
 	events.runCommand('batch-rename-all-images')
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
-	expect(noticeMessages).toEqual(['Could not save the active note before batch rename'])
 })
 
 it('stops a batch quietly when unloaded while waiting for the saved note to be indexed', async () => {
