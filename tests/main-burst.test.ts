@@ -1203,6 +1203,16 @@ it('reports a batch rename that moved the file before Obsidian reported an error
 	expect(file.path).toBe('assets/source.png')
 })
 
+it.each([['production', 0], ['development', 2]] as const)('adds the batch ribbon shortcuts only outside production (%s)', async (build, count) => {
+	vi.stubEnv('BUILD_ENV', build)
+	const harness = createBurstProductionHarness({ filePaths: [], content: '' })
+	let ribbon: ReturnType<typeof vi.fn> | undefined
+	await registerDownloadEvents(harness, true, () => { ribbon = vi.spyOn(harness.plugin, 'addRibbonIcon') as unknown as ReturnType<typeof vi.fn> })
+	vi.unstubAllEnvs()
+
+	expect(ribbon).toHaveBeenCalledTimes(count)
+})
+
 it('stops the batch save when the pane leaves the note during the disk read', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', diskContent: '' })
 	const { app, view, sourceFile } = harness

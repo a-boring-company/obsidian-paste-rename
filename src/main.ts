@@ -1,7 +1,7 @@
 import { getLinkpath, MarkdownView, Modal, Notice, Plugin, TFile } from 'obsidian'
 import type { CachedMetadata } from 'obsidian'
 
-import { addDevelopmentRibbon, ImageBatchRenameModal } from './batch';
+import { ImageBatchRenameModal } from './batch';
 import { renameInPlace } from './attachment-path';
 import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
 import { replaceAttachmentReferenceWithFigure } from './attachment-reference';
@@ -132,7 +132,8 @@ export default class PasteRenamePlugin extends Plugin {
 			name: 'Batch rename embedded attachments (in the current file)',
 			callback: startBatchRenameProcess,
 		})
-		addDevelopmentRibbon(this, 'wand-glyph', 'Batch rename embedded attachments', startBatchRenameProcess)
+		const development = process.env.BUILD_ENV !== 'production'
+		if (development) this.addRibbonIcon('wand-glyph', 'Batch rename embedded attachments', startBatchRenameProcess)
 
 		const batchRenameAllImages = () => {
 			void this.batchRenameAllImages().catch(error => {
@@ -145,7 +146,7 @@ export default class PasteRenamePlugin extends Plugin {
 			name: 'Batch rename all images instantly (in the current file)',
 			callback: batchRenameAllImages,
 		})
-		addDevelopmentRibbon(this, 'wand-glyph', 'Batch rename all images instantly (in the current file)', batchRenameAllImages)
+		if (development) this.addRibbonIcon('wand-glyph', 'Batch rename all images instantly (in the current file)', batchRenameAllImages)
 
 		this.addSettingTab(new SettingTab(this.app, this));
 	}

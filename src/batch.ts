@@ -1,4 +1,4 @@
-import { Modal, TFile, App, Notice, Setting, type Plugin } from 'obsidian';
+import { Modal, TFile, App, Notice, Setting } from 'obsidian';
 
 import { createElementTree, lockInputMethodComposition, previewPath } from './rename-modal';
 import { matchBatchName } from './naming';
@@ -325,8 +325,4 @@ class ConfirmModal extends Modal {
 					.onClick(() => { this.close() })
 			})
 	}
-}
-
-export function addDevelopmentRibbon(plugin: Plugin, icon: string, title: string, callback: () => void) {
-	if (process.env.BUILD_ENV !== 'production') plugin.addRibbonIcon(icon, title, callback)
 }
