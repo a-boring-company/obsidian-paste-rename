@@ -93,10 +93,8 @@ export default class PasteRenamePlugin extends Plugin {
 			this.wakePendingFiles(file, data)
 		}))
 		this.registerEvent(this.app.vault.on('modify', file => {
-			// A write observed before the first changed event invalidates the initial cache too.
-			if (file instanceof TFile && !this.noteIndexes.has(file) && this.getOpenMarkdownView(file)) {
-				this.noteIndexes.set(file, null)
-			}
+			// A write seen before a note's first changed event, even while it is closed, makes its cached index stale.
+			if (file instanceof TFile && !this.noteIndexes.has(file)) this.noteIndexes.set(file, null)
 		}))
 		this.registerEvent(this.app.metadataCache.on('deleted', file => {
 			this.noteIndexes.delete(file)
@@ -314,12 +312,12 @@ export default class PasteRenamePlugin extends Plugin {
 				if (decision.action === 'rename') {
 					const extension = await this.renameExtension(file)
 					// Recheck a confirmed group before its first rename changes the indexed text.
+					// A late index waits instead of dropping the confirmed decision.
 					if (!confirmedTargets) {
-						const text = await this.app.vault.read(sourceFile)
-						if (!current()) break burst
-						const cache = this.indexedCache(sourceFile, text)
-						if (cache === undefined) break burst
-						confirmedTargets = this.indexedTargets(sourceFile, text, cache)
+						const view = this.getOpenMarkdownView(sourceFile)
+						const index = view && await this.waitForIndex(sourceFile, view)
+						if (!index || !current()) break burst
+						confirmedTargets = this.indexedTargets(sourceFile, index.text, index.cache)
 					}
 					if (!confirmedTargets.has(file)) continue
 					decided.add(file)
@@ -364,16 +362,13 @@ export default class PasteRenamePlugin extends Plugin {
 	async updateFigures(sourceFile: TFile, files: ReadonlySet<TFile>,
 		renamedFigures = new Map<string, TFile>(), previousIndex?: NoteIndex) {
 		try {
-			const view = this.getOpenMarkdownView(sourceFile)
-			let retry: boolean
-			do {
-				retry = false
+			for (;;) {
+				// Any pane still showing the note can supply the index; with none left, this pass is the last.
+				let waitView: MarkdownView | undefined
 				await this.app.vault.process(sourceFile, text => {
 					const cache = this.indexedCache(sourceFile, text)
-					if (cache === undefined && view && this.isOpenView(sourceFile, view)) {
-						retry = true
-						return text
-					}
+					waitView = cache === undefined && !this.unloaded ? this.getOpenMarkdownView(sourceFile) : undefined
+					if (waitView) return text
 					const replacements: Array<{ start: number; end: number; value: string }> = []
 					// A native link update can shift an indexed figure before unload cancels the wait.
 					const figures = cache === undefined && previousIndex
@@ -412,11 +407,9 @@ export default class PasteRenamePlugin extends Plugin {
 					return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>
 						result.slice(0, start) + value + result.slice(end), text)
 				})
-				if (retry && !await this.waitForIndex(sourceFile, view!)) {
-					if (!renamedFigures.size) return
-					// One final pass can repair figures from the previous index.
-				}
-			} while (retry)
+				if (!waitView) return
+				await this.waitForIndex(sourceFile, waitView)
+			}
 		} catch (error) {
 			console.error('Could not update attachment figures', error)
 			if (!this.unloaded) new Notice('Could not update attachment figures')

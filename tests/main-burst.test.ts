@@ -2205,7 +2205,8 @@ it.each([false, true])('keeps a pending attachment when its link is removed duri
 	const events = await registerDownloadEvents(harness)
 	let finish: (choice: ModalChoice) => void = () => { throw new Error('Dialog did not open') }
 	const decision = new Promise<ModalChoice>(resolve => { finish = resolve })
-	dialogDecision = () => decision
+	const dialog = vi.fn(() => decision)
+	dialogDecision = dialog
 	events.create(file)
 	await settle()
 
@@ -2220,6 +2221,49 @@ it.each([false, true])('keeps a pending attachment when its link is removed duri
 	await settle()
 	expect(file.path).toBe('assets/confirmed.png')
 	expect(harness.diskContent()).toBe('![[assets/confirmed.png]]')
+	// A late index keeps the confirmed decision; a link removed before confirmation asks again.
+	expect(dialog).toHaveBeenCalledTimes(manualIndex ? 1 : 2)
+})
+
+it('waits for the index when a closed note was written before a batch command', async () => {
+	const content = '![[assets/old.png]]'
+	const updated = `${content}\n\n![[assets/new.png]]`
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/new.png'], content, manualIndex: true, imageOutput: 'markdown' })
+	const { app, sourceFile, files: [old, added] } = harness
+	const events = await registerDownloadEvents(harness)
+	const leaves = app.workspace.getLeavesOfType('markdown')
+	Object.assign(app.workspace, { getLeavesOfType: () => [] })
+	await app.vault.process(sourceFile, () => updated)
+	Object.assign(app.workspace, { getLeavesOfType: () => leaves })
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+	expect(added.path).toBe('assets/new.png')
+	events.index(updated)
+
+	await vi.waitFor(() => expect(added.path).toBe('assets/source-1.png'))
+	expect(old.path).toBe('assets/source.png')
+})
+
+it('inserts a figure when one of two panes showing the note closes while waiting for the index', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '![[assets/photo.png]]', deferRenameIndex: true })
+	const { app, view, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	const copy = Object.assign(new MockMarkdownView(), view)
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view }, { view: copy }] })
+	plugin.settings.autoRename = true
+
+	events.create(file)
+	events.index(harness.diskContent())
+	await settle()
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view: copy }] })
+	events.layoutChange()
+	await settle()
+	events.index(harness.diskContent())
+	await settle()
+
+	expect(harness.diskContent()).toBe(renderFigure({ src: 'assets/source.png', stem: 'source', width: 80 }))
 })
 
 it('leaves a confirmed download pending if its note closes during revalidation', async () => {
