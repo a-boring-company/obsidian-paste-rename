@@ -31,7 +31,7 @@ import {
 } from './attachment-types';
 import { cancelBurst, createBurstCancellation, ExactBurstMutationStatus, isBurstCancelled, summarizeExactBurstOutcome } from './burst';
 import { isEligibleAttachmentCreate } from './create-eligibility';
-import { findReferenceOccurrences } from './embeds';
+import { decodePath, findReferenceOccurrences } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
@@ -234,7 +234,7 @@ export default class PasteRenamePlugin extends Plugin {
 			.filter(reference => !isInsideExcludedContext(content, reference.start))
 			.map(reference => ({
 				...reference,
-				link: reference.path,
+				link: reference.kind === 'markdown' ? decodePath(reference.path) : reference.path,
 				original: content.slice(reference.start, reference.end),
 			}))
 	}

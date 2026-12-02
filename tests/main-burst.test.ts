@@ -401,6 +401,28 @@ it('leaves an unlinked attachment alone and drops a pending attachment when its 
 	expect(noticeMessages).toEqual([])
 })
 
+it('opens the rename dialog for an encoded paste before indexing', async () => {
+	const initial = 'Opening paragraph.\n\n'
+	const harness = createBurstProductionHarness({
+		filePaths: ['assets/Pasted image 20261203010202.png'],
+		content: initial,
+	})
+	const { editor, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'Note', isMeaningful: false })
+	const dialog = vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
+
+	events.create(file)
+	await Promise.resolve()
+	const end = { line: 2, ch: 0 }
+	editor.transaction({ changes: [{ from: end, to: end, text: '![](assets/Pasted%20image%2020261203010202.png)' }] })
+	expect(harness.diskContent()).toBe(initial)
+	events.editorChange()
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(dialog).toHaveBeenCalledTimes(1)
+})
+
 it.each([
 	['png', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpeg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
@@ -541,22 +563,26 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 	})
 
 	it.each([
-		['shortest Wikilink', 'notes/topic.md', '![[image.png]]'],
-		['relative Markdown with encoded spaces', 'notes/deep/topic.md', '![image](../../assets/photo%20space.png)'],
-		['absolute Wikilink', 'notes/topic.md', '![[/assets/image.png]]'],
-	] as const)('converts a cancelled %s embed only at the top level', async (_label, sourcePath, generatedLink) => {
-		const filePath = generatedLink.includes('photo') ? 'assets/photo space.png' : 'assets/image.png'
-		const destination = findReferenceOccurrences(generatedLink)[0].path
+		['shortest Wikilink', 'notes/topic.md', '![[image.png]]', 'image.png'],
+		['relative Markdown with encoded spaces', 'notes/deep/topic.md', '![image](../../assets/photo%20space.png)', '../../assets/photo space.png'],
+		['angle-bracket Markdown with encoded spaces', 'notes/topic.md', '![image](<assets/photo%20space.png>)', 'assets/photo space.png'],
+		['absolute Wikilink', 'notes/topic.md', '![[/assets/image.png]]', '/assets/image.png'],
+	] as const)('converts a cancelled %s embed only at the top level', async (_label, sourcePath, generatedLink, destination) => {
+		const filePath = `assets/${destination.split('/').pop()}`
 		const excluded = [
 			`- ${generatedLink}`, `> ${generatedLink}`, '',
 			`    ${generatedLink}`, '', '```md', generatedLink, '```', '',
 		].join('\n')
-		const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({
+		const content = `${excluded}\n${generatedLink}`
+		const { cacheForContent, diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({
 			sourcePath,
 			filePaths: [filePath],
-			content: `${excluded}\n${generatedLink}`,
+			content,
 			linkForPath: () => destination,
 		})
+		const { cache } = cacheForContent(content)
+		for (const embed of cache.embeds) embed.link = destination
+		plugin.metadataLedger.record(sourcePath, content, cache as never)
 		vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'rename', isMeaningful: false })
 		vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
 

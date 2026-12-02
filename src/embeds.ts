@@ -182,7 +182,7 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 	return occurrences
 }
 
-function decodePath(path: string): string {
+export function decodePath(path: string): string {
 	try {
 		return decodeURIComponent(path)
 	} catch {
