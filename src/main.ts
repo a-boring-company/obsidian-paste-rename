@@ -241,8 +241,13 @@ export default class PasteRenamePlugin extends Plugin {
 		try {
 			let burst
 			while (!this.unloaded && (burst = this.readyBursts.shift())) {
+				// Obsidian links dropped or pasted files one at a time, so files of one note that queued behind a
+				// dialog join one run and can share "Apply to remaining files".
+				const { sourceFile } = burst
+				const joined = this.readyBursts.filter(next => next.sourceFile === sourceFile)
+				this.readyBursts = this.readyBursts.filter(next => next.sourceFile !== sourceFile)
 				try {
-					await this.processRenameBurst(burst)
+					await this.processRenameBurst({ sourceFile, requests: [burst, ...joined].flatMap(next => next.requests) })
 				} catch (error) {
 					console.error('Could not process attachment renames', error)
 					if (!this.unloaded) new Notice('Could not process attachment renames')
@@ -282,14 +287,15 @@ export default class PasteRenamePlugin extends Plugin {
 			state = selected.state
 			for (const decision of selected.decisions) {
 				if (!current()) break burst
-				const { file, extension } = tasks[Number(decision.id)]
+				const { file } = tasks[Number(decision.id)]
 				const oldPath = file.path
 				const oldName = file.name
 				if (this.getExactVaultFile(oldPath) !== file) {
 					skipped++
 					continue
 				}
-				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, extension, false, current)) {
+				// A file can change while a dialog is open, so the rename detects its format again.
+				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, await this.renameExtension(file), false, current)) {
 					if (file.path === oldPath) skipped++
 					else unfinished++
 					continue
@@ -338,8 +344,13 @@ export default class PasteRenamePlugin extends Plugin {
 						const { outerLink } = reference
 						if (outerLink && (reference.start !== outerLink.start + 1 || reference.end !== outerLink.labelEnd)) continue
 						const { start, end } = outerLink ?? reference
-						// Only a link to a web copy gives way to the figure; a link to a vault file stays a link.
-						if (outerLink && !/^<?https?:/i.test(result.slice(outerLink.labelEnd + 2, end).trimStart())) continue
+						// Only a link to a web copy of an image gives way to the figure; a link to a page or a vault file stays.
+						if (outerLink) {
+							const [destination = ''] = result.slice(outerLink.labelEnd + 2, end - 1).trim().split(/\s+/)
+							const url = destination.replace(/^<|>$/g, '').replace(/[?#].*/, '')
+							const extension = url.slice(url.lastIndexOf('.') + 1).toLowerCase()
+							if (!/^https?:\/\//i.test(url) || !isImageExtension(extension, this.attachmentTypes)) continue
+						}
 						const original = result.slice(start, end)
 						if (/[\r\n]/.test(original)) continue
 						const file = this.resolveAttachment(sourceFile, reference.link)

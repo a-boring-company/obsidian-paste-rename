@@ -15,7 +15,7 @@ function createFile(filePath: string): TFile {
 	return new MockTFile(filePath) as unknown as TFile
 }
 
-let dialogDecision: () => ModalChoice | Promise<ModalChoice>
+let dialogDecision: (modal: { hasRemaining: boolean }) => ModalChoice | Promise<ModalChoice>
 
 function chooseRename(choice: ModalChoice) {
 	dialogDecision = () => choice
@@ -27,7 +27,7 @@ vi.mock('../src/rename-modal', async importOriginal => {
 		...original,
 		ImageRenameModal: class extends original.ImageRenameModal {
 			open() {
-				void Promise.resolve(dialogDecision()).then(choice => {
+				void Promise.resolve(dialogDecision(this)).then(choice => {
 					this.finish(choice)
 					this.onCloseExtra()
 				})
@@ -588,12 +588,13 @@ it('renames a live ordinary attachment link before indexing', async () => {
 })
 
 it.each([
-	['extra label text', '[![](assets/photo.png) caption](https://example.invalid/full)'],
-	['a multiline label', '[\n![](assets/photo.png)](https://example.invalid/full)'],
-	['a multiline destination', '[![](assets/photo.png)](\nhttps://example.invalid/full)'],
-	['indentation', ' [![](assets/photo.png)](https://example.invalid/full)'],
-	['a table cell', 'Photo | Caption\n--- | ---\n[![](assets/photo.png)](https://example.invalid/full) | Sunset'],
+	['extra label text', '[![](assets/photo.png) caption](https://example.invalid/full.png)'],
+	['a multiline label', '[\n![](assets/photo.png)](https://example.invalid/full.png)'],
+	['a multiline destination', '[![](assets/photo.png)](\nhttps://example.invalid/full.png)'],
+	['indentation', ' [![](assets/photo.png)](https://example.invalid/full.png)'],
+	['a table cell', 'Photo | Caption\n--- | ---\n[![](assets/photo.png)](https://example.invalid/full.png) | Sunset'],
 	['a vault-file destination', '[![](assets/photo.png)](assets/report.pdf)'],
+	['a web page destination', '[![](assets/photo.png)](https://publisher.example/article)'],
 ])('keeps a linked image in Markdown when it has %s', async (_context, content) => {
 	const filePath = 'assets/photo.png'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content })
@@ -1278,6 +1279,53 @@ it('stops a batch quietly when unloaded while waiting for the saved note to be i
 
 	expect(file.path).toBe('assets/old.png')
 	expect(noticeMessages).toEqual([])
+})
+
+it('lets files linked one at a time behind an open dialog share Apply to remaining files', async () => {
+	const paths = ['assets/one.png', 'assets/two.png', 'assets/three.png']
+	const harness = createBurstProductionHarness({ filePaths: paths, content: '', imageOutput: 'markdown' })
+	const { editor, files } = harness
+	const events = await registerDownloadEvents(harness)
+	let release: () => void = () => undefined
+	const held = new Promise<void>(resolve => { release = resolve })
+	const remaining: boolean[] = []
+	dialogDecision = async modal => {
+		remaining.push(modal.hasRemaining)
+		if (remaining.length === 1) {
+			await held
+			return { action: 'rename', name: 'first', applyToRemaining: false }
+		}
+		return { action: 'rename', name: 'rest', applyToRemaining: true }
+	}
+
+	for (const file of files) {
+		events.create(file)
+		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: `![[${file.path}]]\n` }] })
+		events.editorChange()
+		await settle()
+	}
+	release()
+
+	await vi.waitFor(() => expect(files.map(file => file.basename)).toEqual(['first', 'rest', 'source']))
+	expect(remaining).toEqual([false, true])
+})
+
+it('renames a dialog-confirmed file with its format at confirmation', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '', imageOutput: 'markdown' })
+	const { app, editor, files: [file] } = harness
+	const bytes = (text: string) => Uint8Array.from(text, character => character.charCodeAt(0)).buffer
+	const readBinary = vi.spyOn(app.vault, 'readBinary').mockResolvedValue(bytes('\x89PNG\r\n\x1a\n'))
+	const events = await registerDownloadEvents(harness)
+	dialogDecision = () => {
+		readBinary.mockResolvedValue(bytes('RIFF\x00\x00\x00\x00WEBP'))
+		return { action: 'rename', name: 'cover', applyToRemaining: false }
+	}
+
+	events.create(file)
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/photo.png]]' }] })
+	events.editorChange()
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/cover.webp'))
 })
 
 const instantBatchCommand = 'batch-rename-all-images'
