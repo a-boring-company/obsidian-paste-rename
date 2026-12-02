@@ -1,22 +1,4 @@
 import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context'
-import type { CachedEmbedOccurrence } from './batch-occurrences'
-
-export type AttachmentReferenceState = 'old' | 'current' | 'none'
-type NativeLinkSyncDecision = 'proceed' | 'wait' | 'abort'
-
-export function batchNativeLinkSyncDecision(
-	diskState: AttachmentReferenceState | null,
-	editorState: AttachmentReferenceState,
-	nativeSyncSettled = false,
-): NativeLinkSyncDecision {
-	if (editorState === 'none') return 'abort'
-	if (diskState === null) return 'abort'
-	if (diskState === 'current') {
-		if (editorState === 'current') return 'proceed'
-		return nativeSyncSettled && editorState === 'old' ? 'proceed' : 'wait'
-	}
-	return 'proceed'
-}
 
 function isInsideExcludedContext(content: string, position: number): boolean {
 	const lines = content.slice(0, position).split(/\r?\n/)
@@ -42,7 +24,7 @@ function figureBoundarySuffix(after: string, fallbackLineEnding: string): string
 
 export function replaceAttachmentReferenceWithFigure(
 	content: string,
-	candidate: Pick<CachedEmbedOccurrence, 'start' | 'end' | 'original'>,
+	candidate: { start: number; end: number; original: string },
 	figure: string,
 ): string {
 	const { start, end, original } = candidate

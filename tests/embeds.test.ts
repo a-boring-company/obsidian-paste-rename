@@ -69,3 +69,7 @@ describe('CommonMark attachment reference parsing', () => {
 		expect(findReferenceOccurrences(`![](folder/) ${value}`).map(reference => reference.path)).toEqual(['a.png', 'b.png'])
 	})
 })
+
+it('ignores a wiki embed with no destination', () => {
+	expect(findReferenceOccurrences('![[ |640]]')).toEqual([])
+})

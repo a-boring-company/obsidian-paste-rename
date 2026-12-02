@@ -12,23 +12,6 @@ function normalisePosix(path: string): string {
 	return parts.join('/')
 }
 
-export function relativeAttachmentPath(sourceNotePath: string, attachmentPath: string): string {
-	const note = normalisePosix(sourceNotePath)
-	const target = normalisePosix(attachmentPath)
-	if (note === '..' || note.startsWith('../') || target === '..' || target.startsWith('../')) {
-		throw new Error('attachment path escapes the vault')
-	}
-	const sourceParts = note ? note.split('/') : []
-	sourceParts.pop()
-	const targetParts = target ? target.split('/') : []
-	let commonLength = 0
-	while (commonLength < sourceParts.length && commonLength < targetParts.length && sourceParts[commonLength] === targetParts[commonLength]) {
-		commonLength++
-	}
-	const parentSegments = sourceParts.slice(commonLength).map(() => '..')
-	return [...parentSegments, ...targetParts.slice(commonLength)].join('/')
-}
-
 export function renameInPlace(currentPath: string, newFilename: string): string {
 	if (!newFilename || newFilename === '.' || newFilename === '..' || /[\\/]/.test(newFilename)) {
 		throw new Error('new name must be a filename without a path')

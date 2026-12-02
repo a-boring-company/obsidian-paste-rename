@@ -13,6 +13,13 @@ interface TemplateData {
 
 const templateTokenRegex = /{{DATE:([^}]+)}}|{{frontmatter:([^}]+)}}|{{(imageNameKey|fileName|dirName|firstHeading)}}/gm
 
+// Use plain property values in names: scalars as text and lists as their plain items joined with commas.
+export const frontmatterText = (value: unknown): string => {
+	const scalar = (item: unknown) => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean'
+	if (Array.isArray(value)) return value.filter(scalar).join(',')
+	return scalar(value) ? String(value) : ''
+}
+
 export const expandTemplate = (
 	tmpl: string,
 	data: TemplateData,
@@ -21,7 +28,7 @@ export const expandTemplate = (
 ) => tmpl.replace(templateTokenRegex, (_match, dateFormat: string, frontmatterKey: string, field: keyof TemplateData) => {
 	if (dateFormat !== undefined) return date.format(dateFormat)
 	if (frontmatterKey !== undefined && frontmatter && Object.prototype.hasOwnProperty.call(frontmatter, frontmatterKey)) {
-		return String(frontmatter[frontmatterKey] ?? '')
+		return frontmatterText(frontmatter[frontmatterKey])
 	}
 	if (frontmatterKey !== undefined) return ''
 	return data[field]

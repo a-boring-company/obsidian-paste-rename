@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { batchNativeLinkSyncDecision, replaceAttachmentReferenceWithFigure } from '../src/attachment-reference'
+import { replaceAttachmentReferenceWithFigure } from '../src/attachment-reference'
 
 describe('attachment reference replacement', () => {
 	const original = '![[assets/old.png]]'
@@ -27,16 +27,4 @@ describe('attachment reference replacement', () => {
 		expect(replaceAttachmentReferenceWithFigure(content, { start, end: start + original.length, original }, figure)).toBe(expected)
 	})
 
-	it.each([
-		['current', 'old', undefined, 'wait'],
-		['current', 'old', false, 'wait'],
-		['current', 'old', true, 'proceed'],
-		['current', 'current', undefined, 'proceed'],
-		['current', 'none', undefined, 'abort'],
-		['none', 'none', undefined, 'abort'],
-		[null, 'old', undefined, 'abort'],
-		['old', 'old', undefined, 'proceed'],
-	] as const)('resolves disk=%s editor=%s final=%s as %s', (disk, editor, finalAttempt, expected) => {
-		expect(batchNativeLinkSyncDecision(disk, editor, finalAttempt)).toBe(expected)
-	})
 })
