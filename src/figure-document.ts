@@ -24,7 +24,7 @@ export function indexedFigures(text: string, cache: CachedMetadata | null | unde
 		const html = text.slice(start, section.position.end.offset)
 		// One section can hold several figures and other HTML, so each figure is matched on its own four lines,
 		// outside any comment.
-		for (const figure of html.matchAll(/^<figure [^\r\n]*\r?\n[^\r\n]*\r?\n[^\r\n]*\r?\n<\/figure>(?=\r?\n|$)/gm)) {
+		for (const figure of html.matchAll(/^<figure [^\r\n]*\r?\n[^\r\n]*\r?\n[^\r\n]*\r?\n<\/figure>(?=[ \t]*(?:\r?\n|$))/gm)) {
 			if (html.lastIndexOf('<!--', figure.index) <= html.lastIndexOf('-->', figure.index)) {
 				blocks.push({ start: start + figure.index, block: figure[0] })
 			}
