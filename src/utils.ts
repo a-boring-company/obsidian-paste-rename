@@ -58,14 +58,6 @@ export const path = {
 		const sp = fullpath.split('/')
 		return sp[sp.length - 1]
 	},
-
-	// return extension without dot, e.g. 'jpg'
-	extension(fullpath: string): string {
-		const basenameStart = fullpath.lastIndexOf('/') + 1
-		const lastDot = fullpath.lastIndexOf('.')
-		if (lastDot <= basenameStart || lastDot === fullpath.length - 1) return ''
-		return fullpath.slice(lastDot + 1)
-	},
 }
 
 const filenameNotAllowedChars = /[^\p{L}0-9~`!@$&*()\-_=+{};'",<.>? ]/ug

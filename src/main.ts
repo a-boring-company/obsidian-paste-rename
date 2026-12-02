@@ -17,7 +17,7 @@ import { ImageBatchRenameModal } from './batch';
 import { BatchEditorSession, advanceBatchEditorBaseline, BatchMetadataLedger, batchCommitEditorState, batchDiskContentAllowed, expectedBatchNativeContent, fullDocumentChange, hasBatchEditorOwnership, prepareExactSourceSnapshot, replaceBatchAttachmentContent, rollbackBatchSourceWrite } from './batch-content';
 import { relativeAttachmentPath, renameInPlace } from './attachment-path';
 import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
-import { batchNativeLinkSyncDecision, isInsideExcludedContext, replaceCachedAttachmentReferences } from './attachment-reference';
+import { batchNativeLinkSyncDecision, replaceCachedAttachmentReferences } from './attachment-reference';
 import { CachedAttachmentGroup, CachedEmbedOccurrence, attachmentTargetDiscovered, cacheEmbedOccurrences, cacheReferenceOccurrences, deriveRetargetDestinations, groupCachedAttachments, mapCachedOccurrencesByTargetPath, retargetCachedOccurrences } from './batch-occurrences';
 import { AttachmentTypeUserSource, chooseAttachmentTypeConfig } from './attachment-type-files';
 import { applyAttachmentTypeSnapshot, commitAttachmentTypeSnapshot, createAttachmentTypePersistence, reconcileAttachmentTypeFailure } from './attachment-type-state';
@@ -32,10 +32,11 @@ import {
 } from './attachment-types';
 import { cancelBurst, createBurstCancellation, ExactBurstMutationStatus, isBurstCancelled, summarizeExactBurstOutcome } from './burst';
 import { isEligibleAttachmentCreate } from './create-eligibility';
-import { decodePath, findReferenceOccurrences } from './embeds';
+import { findReferenceOccurrences, logicalPath } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
+import { advanceMarkdownFence, MarkdownFenceState } from './markdown-fence';
 import { applyBatchChoice, createBatchChoiceState } from './batch-state';
 import { extractGeneratedFigurePaths } from './figure-document';
 import { retryBounded } from './retry';
@@ -90,7 +91,7 @@ interface RenameRequest {
 	autoRename: boolean
 }
 
-type PendingRenameRequest = Omit<RenameRequest, 'sourceFile'> & { activeFileAtCreate: TFile }
+type PendingRenameRequest = Omit<RenameRequest, 'sourceFile'> & { dropWithNote: TFile }
 
 interface RenameTask extends RenameRequest {
 	id: string
@@ -126,6 +127,7 @@ export default class PasteRenamePlugin extends Plugin {
 	modals: Modal[] = []
 	excludeExtensionRegex: RegExp
 	pendingRenameRequests: PendingRenameRequest[] = []
+	private recentlyActiveNotes = new Set<TFile>()
 	readyBursts: RenameRequest[][] = []
 	processingBurst = false
 	cancellation = createBurstCancellation()
@@ -142,8 +144,19 @@ export default class PasteRenamePlugin extends Plugin {
 		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
 			if (info.file) this.wakePendingFiles(info.file)
 		}))
+		const rememberActiveNote = () => {
+			const file = this.getActiveFile()
+			if (!file) return
+			this.recentlyActiveNotes.delete(file)
+			this.recentlyActiveNotes.add(file)
+		}
+		rememberActiveNote()
+		this.registerEvent(this.app.workspace.on('active-leaf-change', rememberActiveNote))
 		this.registerEvent(this.app.workspace.on('layout-change', () => this.dropClosedRequests()))
-		this.registerEvent(this.app.workspace.on('file-open', () => this.dropClosedRequests()))
+		this.registerEvent(this.app.workspace.on('file-open', () => {
+			rememberActiveNote()
+			this.dropClosedRequests()
+		}))
 		this.registerEvent(this.app.vault.on('modify', file => this.metadataLedger.invalidate(file.path)))
 		this.registerEvent(this.app.vault.on('delete', file => this.metadataLedger.invalidate(file.path)))
 		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.metadataLedger.invalidateRename(oldPath, file.path)))
@@ -166,10 +179,11 @@ export default class PasteRenamePlugin extends Plugin {
 				if (isMarkdownFile(file))
 					return
 				if (!this.isEligibleCreate(file)) return
-				const sourceFile = this.getActiveFile()
-				if (!sourceFile) return
-				this.pendingRenameRequests.push({ file, activeFileAtCreate: sourceFile, autoRename: this.settings.autoRename })
-				queueMicrotask(() => this.wakePendingFiles(sourceFile))
+				const dropWithNote = this.getActiveFile()
+					?? [...this.recentlyActiveNotes].reverse().find(note => this.getOpenMarkdownView(note))
+				if (!dropWithNote) return
+				this.pendingRenameRequests.push({ file, dropWithNote, autoRename: this.settings.autoRename })
+				queueMicrotask(() => this.wakePendingFiles(dropWithNote))
 			})
 		)
 
@@ -222,9 +236,12 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	dropClosedRequests() {
+		for (const note of this.recentlyActiveNotes) {
+			if (!this.getOpenMarkdownView(note)) this.recentlyActiveNotes.delete(note)
+		}
 		const isOpen = (file: TFile, sourceFile: TFile) =>
 			this.getOpenMarkdownView(sourceFile) && this.getExactVaultFile(file.path) === file
-		this.pendingRenameRequests = this.pendingRenameRequests.filter(({ file, activeFileAtCreate }) => isOpen(file, activeFileAtCreate))
+		this.pendingRenameRequests = this.pendingRenameRequests.filter(({ file, dropWithNote }) => isOpen(file, dropWithNote))
 		this.readyBursts = this.readyBursts
 			.map(burst => burst.filter(({ file, sourceFile }) => isOpen(file, sourceFile)))
 			.filter(burst => burst.length)
@@ -235,7 +252,7 @@ export default class PasteRenamePlugin extends Plugin {
 		// Keep block boundaries and offsets while finding inline code spans.
 		const mask = (value: string) => value.replace(/[^\r\n]/g, ' ')
 		const maskInline = (value: string) => value.replace(
-			/<!--[\s\S]*?(?:-->|$)|(?<!`)(`+)(?!`)(?:(?!\r?\n[ \t]*(?:\r?\n|<!--))[\s\S])*?(?<!`)\1(?!`)|\\[\\![]/g,
+			/<!--[\s\S]*?(?:-->|$)|(?<!`)(`+)(?!`)(?:(?!\r?\n[ \t]*(?:\r?\n|<!--))[\s\S])*?(?<!`)\1(?!`)|\\[\\!`[]/g,
 			mask,
 		)
 		let context = emptyMarkdownDocumentContext()
@@ -250,11 +267,18 @@ export default class PasteRenamePlugin extends Plugin {
 			context = next
 		}
 		prose += maskInline(content.slice(proseStart))
+		// A comment opener inside a code span can hide later fence markers from the raw scan.
+		let fence: MarkdownFenceState | null = null
+		prose = prose.replace(/[^\n]+/g, (line: string, start: number) => {
+			const wasFenced = fence !== null
+			if (!wasFenced && !advanceMarkdownFence(null, line)) return line
+			fence = advanceMarkdownFence(fence, content.slice(start, start + line.length))
+			return wasFenced || fence ? mask(line) : line
+		})
 		return findReferenceOccurrences(prose)
-			.filter(reference => !isInsideExcludedContext(content, reference.start))
 			.map(reference => ({
 				...reference,
-				link: reference.kind === 'markdown' ? decodePath(reference.path) : reference.path,
+				link: reference.kind === 'markdown' ? logicalPath(reference.path) : reference.path,
 				original: content.slice(reference.start, reference.end),
 			}))
 	}
@@ -647,10 +671,6 @@ export default class PasteRenamePlugin extends Plugin {
 						oldOccurrences,
 						currentOccurrences,
 					)
-					if (nextContent === null) {
-						contentRejected = true
-						return content
-					}
 					return nextContent
 				}, () => this.isCurrent(generation))
 			} catch (error) {
@@ -674,7 +694,6 @@ export default class PasteRenamePlugin extends Plugin {
 			oldOccurrences,
 			currentOccurrences,
 		)
-		if (capturedNextContent === null) return synchronizationFailure()
 		const contentChanged = capturedNextContent !== capturedContent
 		const capturedChange = fullDocumentChange(capturedContent, capturedNextContent)
 		let writeResult: 'written' | 'conflict' | 'cancelled'
@@ -885,6 +904,7 @@ export default class PasteRenamePlugin extends Plugin {
 		this.metadataLedger.clear()
 		this.readyBursts = []
 		this.pendingRenameRequests = []
+		this.recentlyActiveNotes.clear()
 		const modals = this.modals.slice()
 		this.modals = []
 		for (const modal of modals) modal.close()

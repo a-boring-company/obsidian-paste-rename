@@ -1,5 +1,4 @@
 import type { CachedMetadata, TFile, Vault } from 'obsidian'
-import { replaceCachedAttachmentReferences } from './attachment-reference'
 import { CachedEmbedOccurrence, replaceRetargetedCachedOccurrences } from './batch-occurrences'
 import { replaceGeneratedFigures } from './figure-document'
 import { retryBounded } from './retry'
@@ -295,21 +294,6 @@ export async function rollbackBatchSourceWrite(
 	}
 }
 
-export function replaceBatchFigureContent(
-	content: string,
-	replacement: string,
-	replacementPath: string,
-	occurrences: readonly CachedEmbedOccurrence[],
-): string | null {
-	return replaceCachedAttachmentReferences({
-		content,
-		replacement,
-		replacementPath,
-		image: true,
-		asFigure: true,
-	}, occurrences)?.text ?? null
-}
-
 export function replaceBatchAttachmentContent(
 	content: string,
 	oldFigurePath: string,
@@ -318,11 +302,7 @@ export function replaceBatchAttachmentContent(
 	newStem: string,
 	occurrences: readonly CachedEmbedOccurrence[] = [],
 	currentOccurrences: readonly CachedEmbedOccurrence[] = [],
-	figureReplacement?: string,
-): string | null {
+): string {
 	const withUpdatedReferences = replaceRetargetedCachedOccurrences(content, occurrences, currentOccurrences)
-	const converted = figureReplacement
-		? replaceBatchFigureContent(withUpdatedReferences, figureReplacement, newFigurePath, currentOccurrences)
-		: withUpdatedReferences
-	return converted === null ? null : replaceGeneratedFigures(converted, oldFigurePath, newFigurePath, oldStem, newStem)
+	return replaceGeneratedFigures(withUpdatedReferences, oldFigurePath, newFigurePath, oldStem, newStem)
 }

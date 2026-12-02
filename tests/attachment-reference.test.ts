@@ -16,13 +16,15 @@ describe('attachment reference replacement', () => {
 		}
 	}
 
-	it('rejects stale cached spans instead of searching for another matching reference', () => {
+	it('leaves matching references alone when cached provenance is missing or stale', () => {
 		const content = '![[assets/old.png]]\n![[assets/old.png]]'
 		const stale = { ...occurrence(content, '![[assets/old.png]]'), start: 1, end: 1 + '![[assets/old.png]]'.length }
-		expect(replaceCachedAttachmentReferences({
+		const replacement = {
 			content,
 			replacement: '<figure>new</figure>', replacementPath: 'assets/new.png', image: true, asFigure: true,
-		}, [stale])).toBeNull()
+		}
+		expect(replaceCachedAttachmentReferences(replacement, [])).toBeNull()
+		expect(replaceCachedAttachmentReferences(replacement, [stale])).toBeNull()
 	})
 
 	it('converts multiple exact top-level references without changing unrelated duplicates', () => {

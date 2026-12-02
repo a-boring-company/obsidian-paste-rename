@@ -182,7 +182,7 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 	return occurrences
 }
 
-export function decodePath(path: string): string {
+function decodePath(path: string): string {
 	try {
 		return decodeURIComponent(path)
 	} catch {
@@ -194,7 +194,7 @@ function unescapeMarkdownPunctuation(path: string): string {
 	return path.replace(/\\([!"#$%&'()*+,./:;<=>?@[\\\]^_`{|}~-])/g, '$1')
 }
 
-function logicalPath(path: string): string {
+export function logicalPath(path: string): string {
 	return decodePath(unescapeMarkdownPunctuation(path))
 }
 
