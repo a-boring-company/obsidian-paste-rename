@@ -239,6 +239,18 @@ export default class PasteRenamePlugin extends Plugin {
 		return null
 	}
 
+	// Saving unsaved edits before the editor loads a newer file, such as a rename's link update, would write old links over it.
+	async saveUnlessStale(file: TFile, view: MarkdownView): Promise<boolean> {
+		const disk = await this.app.vault.read(file)
+		if (this.getOpenMarkdownView(file) !== view) return false
+		if (view.getMode() !== 'source') return true
+		// The editor text is read after the disk, so an editor that loaded the newer file in between is not stale.
+		const text = view.editor.getValue()
+		if (text !== view.data && disk !== text && disk !== view.data) return false
+		await view.save()
+		return true
+	}
+
 	async processPendingBursts() {
 		if (this.processingBurst) return
 		this.processingBurst = true
@@ -247,17 +259,9 @@ export default class PasteRenamePlugin extends Plugin {
 			while (!this.unloaded && (sourceFile = this.readyNotes.shift())) {
 				try {
 					this.dropClosedRequests()
+					// A stale editor leaves the files waiting for the next index of the note.
 					const view = this.getOpenMarkdownView(sourceFile)
-					if (!view) continue
-					// Saving unsaved edits before the editor loads a newer file, such as a previous rename's link update,
-					// would write old links over it, so the files wait for the next index of the note.
-					const disk = await this.app.vault.read(sourceFile)
-					if (this.getOpenMarkdownView(sourceFile) !== view) continue
-					if (view.getMode() === 'source') {
-						const text = view.editor.getValue()
-						if (text !== view.data && disk !== text && disk !== view.data) continue
-						await view.save()
-					}
+					if (!view || !await this.saveUnlessStale(sourceFile, view)) continue
 					const saved = await this.app.vault.read(sourceFile)
 					if (this.unloaded || !this.getOpenMarkdownView(sourceFile)) continue
 					const cache = this.indexedCache(sourceFile, saved)
@@ -478,11 +482,7 @@ export default class PasteRenamePlugin extends Plugin {
 		const modal = new ImageBatchRenameModal(
 			this.app,
 			async () => (await this.scanBatchAttachments(view, sourceFile))?.files ?? null,
-			async tasks => {
-				const scan = await this.scanBatchAttachments(view, sourceFile)
-				// A file can change or become readable while the dialog is open, so the rename detects its format again.
-				if (scan) await this.renameBatch(sourceFile, tasks, scan)
-			},
+			tasks => this.renameBatch(view, sourceFile, tasks),
 			file => {
 				const cached = extensions.get(file)
 				if (cached?.mtime === file.stat.mtime) return cached.extension
@@ -514,24 +514,18 @@ export default class PasteRenamePlugin extends Plugin {
 			new Notice('Failed to batch rename images: the generated name is not meaningful')
 			return
 		}
-		await this.renameBatch(sourceFile, images.map(file => ({ file, stem })), scan)
+		await this.renameBatch(view, sourceFile, images.map(file => ({ file, stem })))
 	}
 
 	async scanBatchAttachments(view: MarkdownView, sourceFile: TFile) {
 		if (this.unloaded || view.file !== sourceFile) return null
-		try {
-			if (view.getMode() === 'source') await view.save()
-		} catch (error) {
-			console.error('Could not save the active note before batch rename', error)
-			if (!this.unloaded) new Notice('Could not save the active note before batch rename')
-			return null
-		}
 		let index: NoteIndex | null
 		try {
+			await this.saveUnlessStale(sourceFile, view)
 			index = await this.waitForIndex(sourceFile)
 		} catch (error) {
-			console.error('Could not read the active note before batch rename', error)
-			if (!this.unloaded) new Notice('Could not read the active note before batch rename')
+			console.error('Could not save or read the active note before batch rename', error)
+			if (!this.unloaded) new Notice('Could not save or read the active note before batch rename')
 			return null
 		}
 		if (!index) return null
@@ -544,26 +538,27 @@ export default class PasteRenamePlugin extends Plugin {
 		return { files: [...files], index }
 	}
 
-	async renameBatch(
-		sourceFile: TFile,
-		tasks: readonly { file: TFile; stem: string }[],
-		scan: { files: TFile[]; index: NoteIndex },
-	) {
-		const attachments = new Set(scan.files)
+	async renameBatch(view: MarkdownView, sourceFile: TFile, tasks: readonly { file: TFile; stem: string }[]) {
 		const renamed = new Map<string, TFile>()
+		let index: NoteIndex | undefined
 		for (const { file, stem } of tasks) {
 			if (this.unloaded) break
-			if (!attachments.has(file) || this.getExactVaultFile(file.path) !== file) {
+			// The note can change while earlier files are renamed, so each file is checked against the latest index.
+			const scan = await this.scanBatchAttachments(view, sourceFile)
+			if (!scan) break
+			index = scan.index
+			if (!scan.files.includes(file) || this.getExactVaultFile(file.path) !== file) {
 				new Notice(`Could not revalidate ${file.name} in the active note`)
 				break
 			}
 			const oldPath = file.path
+			// A file can change while a dialog is open, so the rename detects its format again.
 			const proceed = await this.renameFile(file, stem, await this.renameExtension(file), true, () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile)))
 			if (file.path !== oldPath) renamed.set(oldPath, file)
 			if (!proceed) break
 		}
 		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload.
-		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, scan.index)
+		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, index)
 	}
 
 	getExactVaultFile(filePath: string): TFile | null {

@@ -1383,7 +1383,7 @@ it('releases the index wait when the save fails, so a later clean scan runs', as
 
 	events.runCommand('batch-rename-all-images')
 	await settle()
-	expect(noticeMessages).toEqual(['Could not save the active note before batch rename'])
+	expect(noticeMessages).toEqual(['Could not save or read the active note before batch rename'])
 	expect(file.path).toBe('assets/old.png')
 	await save()
 	events.runCommand('batch-rename-all-images')
@@ -1498,6 +1498,37 @@ it('lets the editor load a rename before a later file saves the note', async () 
 	events.index(harness.diskContent())
 	await vi.waitFor(() => expect(two.path).toBe('assets/source-1.png'))
 	expect(harness.diskContent()).toBe('# Note\n![[assets/source.png]]\n![[assets/source-1.png]]\n')
+})
+
+it('does not save a stale editor over newer note text before a batch command', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', deferModify: true, imageOutput: 'markdown' })
+	const { app, editor, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: 'typed ' }] })
+	await app.vault.process(sourceFile, () => '![[assets/old.png]]\n\nnewer')
+
+	events.runCommand(instantBatchCommand)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+	expect(harness.diskContent()).toBe('![[assets/source.png]]\n\nnewer')
+})
+
+it('checks each batch file against the note after earlier renames', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png', 'assets/two.png'], content: '![[assets/one.png]]\n![[assets/two.png]]', imageOutput: 'markdown' })
+	const { app, sourceFile, files: [one, two] } = harness
+	const events = await registerDownloadEvents(harness)
+	const rename = app.fileManager.renameFile.bind(app.fileManager)
+	vi.spyOn(app.fileManager, 'renameFile').mockImplementationOnce(async (file, path) => {
+		await rename(file, path)
+		await app.vault.process(sourceFile, text => text.replace('\n![[assets/two.png]]', ''))
+	})
+
+	events.runCommand(instantBatchCommand)
+
+	await vi.waitFor(() => expect(one.path).toBe('assets/source.png'))
+	await settle()
+	expect(two.path).toBe('assets/two.png')
+	expect(noticeMessages).toContain('Could not revalidate two.png in the active note')
 })
 
 it('keeps a linked file pending when reading its note fails', async () => {
@@ -1638,9 +1669,9 @@ it.each([
 })
 
 it.each([
-	['save', 'Could not save the active note before batch rename'],
-	['read', 'Could not read the active note before batch rename'],
-	['index', 'Could not read the active note before batch rename'],
+	['save', 'Could not save or read the active note before batch rename'],
+	['read', 'Could not save or read the active note before batch rename'],
+	['index', 'Could not save or read the active note before batch rename'],
 	['resolution', 'Could not batch rename images'],
 	['rename', 'Failed to rename source.png: Error: unavailable'],
 ] as const)('preserves text and reports a batch %s failure', async (step, notice) => {

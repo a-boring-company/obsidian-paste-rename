@@ -20,16 +20,14 @@ export function indexedFigures(text: string, cache: CachedMetadata | null | unde
 	const blocks: Array<{ start: number; block: string }> = []
 	for (const section of cache?.sections ?? []) {
 		if (section.type !== 'html') continue
-		let start = section.position.start.offset
-		const html = text.slice(start, section.position.end.offset).replace(/[\r\n]+$/, '')
-		// Figures one line apart share a section, and a comment can span several of them.
-		let inComment = false
-		for (const part of html.split(/(?=\r?\n<figure[\s>])/)) {
-			const lineBreak = /^\r?\n/.exec(part)?.[0].length ?? 0
-			if (!inComment) blocks.push({ start: start + lineBreak, block: part.slice(lineBreak) })
-			const token = Math.max(part.lastIndexOf('<!--'), part.lastIndexOf('-->'))
-			if (token >= 0) inComment = part.startsWith('<!--', token)
-			start += part.length
+		const start = section.position.start.offset
+		const html = text.slice(start, section.position.end.offset)
+		// One section can hold several figures and other HTML, so each figure is matched on its own four lines,
+		// outside any comment.
+		for (const figure of html.matchAll(/^<figure [^\r\n]*\r?\n[^\r\n]*\r?\n[^\r\n]*\r?\n<\/figure>(?=\r?\n|$)/gm)) {
+			if (html.lastIndexOf('<!--', figure.index) <= html.lastIndexOf('-->', figure.index)) {
+				blocks.push({ start: start + figure.index, block: figure[0] })
+			}
 		}
 	}
 	for (const { start, block } of blocks) {

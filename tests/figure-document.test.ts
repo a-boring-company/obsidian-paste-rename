@@ -22,10 +22,14 @@ it.each([
 	expect(indexedFigures(text, cache)).toEqual([{ start: offset, end: offset + body.length, path, width: 50 }])
 })
 
-it.each(['\n', '\r\n'])('identifies each of two figures one line apart in one HTML section (line ending %j)', lineEnding => {
+it.each([
+	['\n', ''],
+	['\r\n', ''],
+	['\n', '<hr>\n'],
+])('identifies each of two figures one line apart in one HTML section (line ending %j, between %j)', (lineEnding, between) => {
 	const first = renderFigure({ src: 'assets/old.png', stem: 'old', width: 40 }).replace(/\n/g, lineEnding)
 	const second = renderFigure({ src: 'assets/old.png', stem: 'old', width: 90 }).replace(/\n/g, lineEnding)
-	const text = first + lineEnding + second
+	const text = first + lineEnding + between + second
 	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([
 		{ start: 0, end: first.length, path: 'assets/old.png', width: 40 },
 		{ start: text.length - second.length, end: text.length, path: 'assets/old.png', width: 90 },
