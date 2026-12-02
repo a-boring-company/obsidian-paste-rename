@@ -1,12 +1,3 @@
-import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context'
-
-function isInsideExcludedContext(content: string, position: number): boolean {
-	const lines = content.slice(0, position).split(/\r?\n/)
-	let context = emptyMarkdownDocumentContext()
-	for (const line of lines) context = advanceMarkdownDocumentContext(context, line)
-	return context.fence !== null || context.frontmatter || context.comment
-}
-
 function figureBoundarySuffix(after: string, fallbackLineEnding: string): string {
 	if (!after) return ''
 	const firstLineEnding = after.match(/\r\n|\n|\r/)
@@ -22,18 +13,18 @@ function figureBoundarySuffix(after: string, fallbackLineEnding: string): string
 	return lineEnding
 }
 
-export function replaceAttachmentReferenceWithFigure(
+export function attachmentFigureReplacement(
 	content: string,
 	start: number,
 	end: number,
 	figure: string,
-): string {
+): string | null {
 	const lineStart = content.lastIndexOf('\n', start - 1) + 1
 	const before = content.slice(0, start)
 	const after = content.slice(end)
 	// A cell separator on the same line means a table row without a leading pipe; a figure would split the row.
-	if (start !== lineStart || /^[^\r\n]*\|/.test(after) || isInsideExcludedContext(content, start)) return content
+	if (start !== lineStart || /^[^\r\n]*\|/.test(after) || /[\r\n]/.test(content.slice(start, end))) return null
 	const lineEndings = before.match(/\r\n|\n|\r/g)
 	const fallbackLineEnding = lineEndings ? lineEndings[lineEndings.length - 1] : '\n'
-	return `${before}${figure}${figureBoundarySuffix(after, fallbackLineEnding)}${after}`
+	return `${figure}${figureBoundarySuffix(after, fallbackLineEnding)}`
 }

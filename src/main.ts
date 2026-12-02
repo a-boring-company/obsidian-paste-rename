@@ -3,8 +3,7 @@ import type { CachedMetadata } from 'obsidian'
 
 import { ImageBatchRenameModal } from './batch';
 import { renameInPlace } from './attachment-path';
-import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
-import { replaceAttachmentReferenceWithFigure } from './attachment-reference';
+import { attachmentFigureReplacement } from './attachment-reference';
 import { deduplicateNewName, generateNewName } from './naming'
 import { ImageRenameModal, ModalChoice } from './rename-modal'
 import { SettingTab } from './settings-tab'
@@ -18,12 +17,12 @@ import {
 	isImageExtension,
 } from './attachment-types';
 import { isEligibleAttachmentCreate } from './create-eligibility';
-import { findReferenceOccurrences, logicalPath, type ReferencePath } from './embeds';
+import { findReferenceOccurrences, logicalPath } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
 import { applyBatchChoice, createBatchChoiceState } from './batch-state';
-import { extractGeneratedFigurePaths, replaceGeneratedFigures } from './figure-document';
+import { indexedFigures } from './figure-document';
 import { resolveImageOutput } from './settings-compat';
 import { createSerializedWriteQueue } from './write-queue';
 
@@ -56,6 +55,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 
 const PASTED_IMAGE_PREFIX = 'Pasted image '
 
+type NoteIndex = { text: string; cache: CachedMetadata | null }
+
 interface RenameRequest {
 	file: TFile
 	autoRename: boolean
@@ -77,8 +78,8 @@ export default class PasteRenamePlugin extends Plugin {
 	excludePatternError: string | null = null
 	pendingRenameRequests: PendingRenameRequest[] = []
 	readyNotes: TFile[] = []
-	savedNotes = new Map<TFile, Promise<void>>()
-	indexResolvers = new Map<TFile, (indexedText?: string) => void>()
+	noteIndexes = new WeakMap<TFile, NoteIndex | null>()
+	indexWaiters = new Set<() => void>()
 	processingBurst = false
 	unloaded = false
 	attachmentTypeWrites = createSerializedWriteQueue(cloneAttachmentTypeConfig)
@@ -86,14 +87,30 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async onload() {
 		this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => {
-			this.indexResolvers.get(file)?.(data)
-			this.wakePendingFiles(file, data, cache)
+			if (this.getOpenMarkdownView(file)) this.noteIndexes.set(file, { text: data, cache })
+			else this.noteIndexes.delete(file)
+			this.wakeIndexWaiters()
+			this.wakePendingFiles(file, data)
+		}))
+		this.registerEvent(this.app.vault.on('modify', file => {
+			// A write observed before the first changed event invalidates the initial cache too.
+			if (file instanceof TFile && !this.noteIndexes.has(file) && this.getOpenMarkdownView(file)) {
+				this.noteIndexes.set(file, null)
+			}
+		}))
+		this.registerEvent(this.app.metadataCache.on('deleted', file => {
+			this.noteIndexes.delete(file)
+			this.wakeIndexWaiters()
 		}))
 		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
 			if (info.file) this.wakePendingFiles(info.file)
 		}))
-		this.registerEvent(this.app.workspace.on('layout-change', () => this.dropClosedRequests()))
-		this.registerEvent(this.app.workspace.on('file-open', () => this.dropClosedRequests()))
+		const panesChanged = () => {
+			this.dropClosedRequests()
+			this.wakeIndexWaiters()
+		}
+		this.registerEvent(this.app.workspace.on('layout-change', panesChanged))
+		this.registerEvent(this.app.workspace.on('file-open', panesChanged))
 		await this.loadSettings();
 		if (this.unloaded) return
 		await this.loadAttachmentTypes();
@@ -172,63 +189,56 @@ export default class PasteRenamePlugin extends Plugin {
 			.filter(request => request.openNotesAtCreate.length && exists(request.file))
 	}
 
-	createReferences(content: string): Array<ReferencePath & { link: string; original: string }> {
-		const references = findReferenceOccurrences(content)
-		const occurrences: Array<ReferencePath & { link: string; original: string }> = []
-		let context = emptyMarkdownDocumentContext()
-		let index = 0
-		for (const line of content.matchAll(/[^\n]*(?:\n|$)/g)) {
-			if (index === references.length) break
-			const next = advanceMarkdownDocumentContext(context, line[0].replace(/\r?\n$/, ''))
-			const excluded = context.fence || next.fence || context.frontmatter || next.frontmatter
-			const lineEnd = line.index + line[0].length
-			let inComment = context.comment
-			const tokens = line[0].matchAll(/<!--|-->/g)
-			let token = tokens.next().value
-			for (; index < references.length && references[index].start < lineEnd; index++) {
-				if (excluded) continue
-				const reference = references[index]
-				while (token && line.index + token.index < reference.start) {
-					inComment = token[0] === '<!--'
-					token = tokens.next().value
-				}
-				if (inComment) continue
-				occurrences.push({
-					...reference,
-					link: reference.kind === 'markdown' ? logicalPath(reference.path) : reference.path,
-					original: content.slice(reference.start, reference.end),
-				})
-			}
-			context = next
-		}
-		return occurrences
-	}
-
-	wakePendingFiles(sourceFile: TFile, indexedText?: string, cache?: CachedMetadata) {
+	wakePendingFiles(sourceFile: TFile, indexedText?: string) {
 		if (this.unloaded || !this.pendingRenameRequests.length) return
 		this.dropClosedRequests()
-		const requests = this.pendingRenameRequests
 		const view = this.getOpenMarkdownView(sourceFile)
-		if (!requests.length || !view) return
-		const targets = this.linkedTargets(sourceFile, view, indexedText, cache)
-		if (!requests.some(request => targets.has(request.file))) return
+		if (!view) return
+		const live = view.getMode() === 'source' ? view.editor.getValue() : view.getViewData()
+		const dirty = view.getMode() === 'source' && live !== view.data
+		const targets = this.indexedTargets(sourceFile, dirty ? live : indexedText ?? live, this.app.metadataCache.getFileCache(sourceFile))
+		if (dirty) {
+			for (const reference of findReferenceOccurrences(live)) {
+				targets.add(this.resolveAttachment(sourceFile, reference.kind === 'markdown' ? logicalPath(reference.path) : reference.path))
+			}
+		}
+		if (!this.pendingRenameRequests.some(request => targets.has(request.file))) return
 		if (!this.readyNotes.includes(sourceFile)) this.readyNotes.push(sourceFile)
 		void this.processPendingBursts()
 	}
 
-	// The index decides, except for Source edits that Obsidian has not indexed yet, which only the live text shows.
-	linkedTargets(sourceFile: TFile, view: MarkdownView, indexedText?: string, cache?: CachedMetadata): Set<TFile | null> {
-		const inSourceMode = view.getMode() === 'source'
-		const content = inSourceMode ? view.editor.getValue() : indexedText ?? view.getViewData()
-		if (inSourceMode && cache && indexedText !== content) return new Set()
-		const targets = this.indexedTargets(sourceFile, content, cache ?? null)
-		if (inSourceMode && !cache) {
-			for (const reference of this.createReferences(content)) {
-				const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
-				if (!/^(?: {4}|\t)/.test(content.slice(lineStart, reference.start))) targets.add(this.resolveAttachment(sourceFile, reference.link))
+	// An unseen note uses the existing cache until this session observes a write.
+	indexedCache(file: TFile, text: string): CachedMetadata | null | undefined {
+		const index = this.noteIndexes.get(file)
+		return index === undefined ? this.app.metadataCache.getFileCache(file)
+			: index?.text === text ? index.cache : undefined
+	}
+
+	wakeIndexWaiters() {
+		for (const wake of this.indexWaiters) wake()
+	}
+
+	isOpenView(file: TFile, view: MarkdownView): boolean {
+		return !this.unloaded && view.file === file && this.getExactVaultFile(file.path) === file
+			&& this.app.workspace.getLeavesOfType('markdown').some(leaf => leaf.view === view)
+	}
+
+	async waitForIndex(file: TFile, view: MarkdownView): Promise<NoteIndex | null> {
+		while (this.isOpenView(file, view)) {
+			let wake!: () => void
+			const changed = new Promise<void>(resolve => { wake = resolve })
+			this.indexWaiters.add(wake)
+			try {
+				const text = await this.app.vault.read(file)
+				if (!this.isOpenView(file, view)) return null
+				const cache = this.indexedCache(file, text)
+				if (cache !== undefined) return { text, cache }
+				await changed
+			} finally {
+				this.indexWaiters.delete(wake)
 			}
 		}
-		return targets
+		return null
 	}
 
 	async processPendingBursts() {
@@ -243,21 +253,25 @@ export default class PasteRenamePlugin extends Plugin {
 					if (!view) continue
 					// Saving unsaved edits before the editor loads a newer file, such as a previous rename's link update,
 					// would write old links over it, so the files wait for the next index of the note.
-					const text = view.getMode() === 'source' ? view.editor.getValue() : view.data
-					if (text !== view.data && ![text, view.data].includes(await this.app.vault.read(sourceFile))) continue
-					// Files stay pending until their note's run starts, so a file that lost its link waits for one again,
-					// and files that Obsidian linked one at a time behind a dialog share "Apply to remaining files".
-					const targets = this.linkedTargets(sourceFile, view)
-					// Obsidian's rename updates only links on disk, so the run takes only files linked in the saved text.
-					if (view.getMode() === 'source') await view.save()
+					const disk = await this.app.vault.read(sourceFile)
+					if (!this.isOpenView(sourceFile, view)) continue
+					if (view.getMode() === 'source') {
+						const text = view.editor.getValue()
+						if (text !== view.data && disk !== text && disk !== view.data) continue
+						await view.save()
+					}
+					const saved = await this.app.vault.read(sourceFile)
+					if (this.unloaded || !this.getOpenMarkdownView(sourceFile)) continue
+					const cache = this.indexedCache(sourceFile, saved)
+					if (cache === undefined) continue
+					const targets = this.indexedTargets(sourceFile, saved, cache)
 					const requests = this.pendingRenameRequests.filter(request => targets.has(request.file))
-					this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !requests.includes(request))
 					const decided = new Set<TFile>()
 					try {
 						if (requests.length) await this.processRenameBurst(sourceFile, requests, decided)
 					} finally {
-						// A run that stops early, such as when its note closes, leaves its undecided files waiting under their own rules.
-						this.pendingRenameRequests.push(...requests.filter(request => !decided.has(request.file)))
+						// While a decision is open, pane changes can still expire the pending files.
+						this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !decided.has(request.file))
 					}
 				} catch (error) {
 					console.error('Could not process attachment renames', error)
@@ -286,22 +300,36 @@ export default class PasteRenamePlugin extends Plugin {
 				: await this.openRenameModal(task, state.remaining.length > 1)
 			const selected = applyBatchChoice(state, choice.action, choice)
 			state = selected.state
+			let confirmedTargets: Set<TFile | null> | undefined
 			for (const decision of selected.decisions) {
 				if (!current()) break burst
 				const { file } = tasks[Number(decision.id)]
-				decided.add(file)
 				const oldPath = file.path
 				const oldName = file.name
 				if (this.getExactVaultFile(oldPath) !== file) {
+					decided.add(file)
 					skipped++
 					continue
 				}
-				// A file can change while a dialog is open, so the rename detects its format again.
-				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, await this.renameExtension(file), false, current)) {
-					if (file.path === oldPath) skipped++
-					else unfinished++
-					continue
+				if (decision.action === 'rename') {
+					const extension = await this.renameExtension(file)
+					// Recheck a confirmed group before its first rename changes the indexed text.
+					if (!confirmedTargets) {
+						const text = await this.app.vault.read(sourceFile)
+						if (!current()) break burst
+						const cache = this.indexedCache(sourceFile, text)
+						if (cache === undefined) break burst
+						confirmedTargets = this.indexedTargets(sourceFile, text, cache)
+					}
+					if (!confirmedTargets.has(file)) continue
+					decided.add(file)
+					if (!await this.renameFile(file, decision.name, extension, false, current)) {
+						if (file.path === oldPath) skipped++
+						else unfinished++
+						continue
+					}
 				}
+				decided.add(file)
 				completed.add(file)
 				if (tasks.length === 1 && current() && !this.settings.disableRenameNotice && file.path !== oldPath) {
 					new Notice(`Renamed ${oldName} to ${file.name}`)
@@ -309,7 +337,7 @@ export default class PasteRenamePlugin extends Plugin {
 			}
 		}
 		if (!this.unloaded && this.settings.imageOutput === 'html' && completed.size) {
-			await this.updateFigures(sourceFile, completed)
+			void this.updateFigures(sourceFile, completed)
 		}
 		if (skipped && !this.unloaded) {
 			new Notice(`Skipped ${skipped} attachment${skipped === 1 ? '' : 's'} because the requested change${skipped === 1 ? '' : 's'} could not be applied.`)
@@ -322,46 +350,73 @@ export default class PasteRenamePlugin extends Plugin {
 	// The index can lag edits, and a link indexed before its file existed gets no new index event, so take cached
 	// links from the index and keep those whose text is still in the note.
 	indexedTargets(sourceFile: TFile, content: string, cache: CachedMetadata | null, only?: 'embeds'): Set<TFile | null> {
-		const indexed = cache ?? this.app.metadataCache.getFileCache(sourceFile)
-		const references = only ? indexed?.embeds ?? [] : [...indexed?.embeds ?? [], ...indexed?.links ?? [], ...indexed?.frontmatterLinks ?? []]
-		return new Set(references.filter(reference => content.includes(reference.original)).map(reference => this.resolveAttachment(sourceFile, reference.link)))
+		const embeds = cache?.embeds ?? []
+		const references = only ? embeds : [...embeds, ...cache?.links ?? [], ...cache?.frontmatterLinks ?? []]
+		return new Set(references.filter(reference => 'position' in reference
+			? content.slice(reference.position.start.offset, reference.position.end.offset) === reference.original
+			: content.includes(reference.original)).map(reference => this.resolveAttachment(sourceFile, reference.link)))
 	}
 
 	resolveAttachment(sourceFile: TFile, link: string): TFile | null {
 		return this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
 	}
 
-	async updateFigures(sourceFile: TFile, files: Pick<ReadonlySet<TFile>, 'has'>, renamedFigures?: ReadonlyMap<TFile, { oldPath: string; oldStem: string }>) {
+	async updateFigures(sourceFile: TFile, files: ReadonlySet<TFile>,
+		renamedFigures = new Map<string, TFile>(), previousIndex?: NoteIndex) {
 		try {
-			await this.app.vault.process(sourceFile, text => {
-				let result = text
-				if (renamedFigures) {
-					for (const [file, { oldPath, oldStem }] of renamedFigures) {
-						result = replaceGeneratedFigures(result, oldPath, file.path, oldStem, file.basename)
+			const view = this.getOpenMarkdownView(sourceFile)
+			let retry: boolean
+			do {
+				retry = false
+				await this.app.vault.process(sourceFile, text => {
+					const cache = this.indexedCache(sourceFile, text)
+					if (cache === undefined && view && this.isOpenView(sourceFile, view)) {
+						retry = true
+						return text
 					}
-				}
-				if (!this.unloaded && this.settings.imageOutput === 'html') {
-					for (const reference of this.createReferences(result).reverse()) {
-						if (!reference.original.startsWith('!')) continue
-						const { outerLink } = reference
-						if (outerLink && (reference.start !== outerLink.start + 1 || reference.end !== outerLink.labelEnd)) continue
-						const { start, end } = outerLink ?? reference
-						// Only a link to a web copy of an image gives way to the figure; a link to a page or a vault file stays.
-						if (outerLink) {
-							const url = outerLink.path.replace(/[?#].*/, '')
-							const extension = url.slice(url.lastIndexOf('.') + 1).toLowerCase()
-							if (!/^https?:\/\//i.test(url) || !isImageExtension(extension, this.attachmentTypes)) continue
+					const replacements: Array<{ start: number; end: number; value: string }> = []
+					// A native link update can shift an indexed figure before unload cancels the wait.
+					const figures = cache === undefined && previousIndex
+						? indexedFigures(previousIndex.text, previousIndex.cache, text)
+						: indexedFigures(text, cache)
+					for (const { path, start, end, width } of figures) {
+						const file = renamedFigures.get(path)
+						if (!file) continue
+						const value = renderFigure({ src: file.path, stem: file.basename, width })
+						replacements.push({ start, end, value: text.slice(start, end).includes('\r\n') ? value.replace(/\n/g, '\r\n') : value })
+					}
+					if (!this.unloaded && this.settings.imageOutput === 'html' && cache) {
+						const paragraphs = (cache.sections ?? []).filter(section => section.type === 'paragraph')
+						const wrappers = new Map(findReferenceOccurrences(text).filter(reference => reference.outerLink)
+							.map(reference => [reference.start, reference.outerLink]))
+						for (const { original, position, link } of cache.embeds ?? []) {
+							const start = position.start.offset
+							const end = position.end.offset
+							if (text.slice(start, end) !== original) continue
+							const outer = wrappers.get(start)
+							if (outer) {
+								const url = outer.path.replace(/[?#].*/, '')
+								if (start !== outer.start + 1 || end !== outer.labelEnd || !/^https?:\/\//i.test(url)
+									|| !isImageExtension(url.slice(url.lastIndexOf('.') + 1).toLowerCase(), this.attachmentTypes)) continue
+							}
+							const from = outer?.start ?? start
+							const to = outer?.end ?? end
+							if (!paragraphs.some(({ position }) => position.start.offset <= from && to <= position.end.offset)) continue
+							const file = this.resolveAttachment(sourceFile, link)
+							if (!file || !files.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
+							const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
+							const value = attachmentFigureReplacement(text, from, to, figure)
+							if (value !== null) replacements.push({ start: from, end: to, value })
 						}
-						const original = result.slice(start, end)
-						if (/[\r\n]/.test(original)) continue
-						const file = this.resolveAttachment(sourceFile, reference.link)
-						if (!file || !files.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
-						const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-						result = replaceAttachmentReferenceWithFigure(result, start, end, figure)
 					}
+					return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>
+						result.slice(0, start) + value + result.slice(end), text)
+				})
+				if (retry && !await this.waitForIndex(sourceFile, view!)) {
+					if (!renamedFigures.size) return
+					// One final pass can repair figures from the previous index.
 				}
-				return result
-			})
+			} while (retry)
 		} catch (error) {
 			console.error('Could not update attachment figures', error)
 			if (!this.unloaded) new Notice('Could not update attachment figures')
@@ -429,11 +484,11 @@ export default class PasteRenamePlugin extends Plugin {
 		const extensions = new Map<TFile, { mtime: number; extension: Promise<string> }>()
 		const modal = new ImageBatchRenameModal(
 			this.app,
-			() => this.scanBatchAttachments(view, sourceFile),
+			async () => (await this.scanBatchAttachments(view, sourceFile))?.files ?? null,
 			async tasks => {
-				const files = await this.scanBatchAttachments(view, sourceFile)
+				const scan = await this.scanBatchAttachments(view, sourceFile)
 				// A file can change or become readable while the dialog is open, so the rename detects its format again.
-				if (files) await this.renameBatch(sourceFile, tasks, new Set(files))
+				if (scan) await this.renameBatch(sourceFile, tasks, scan)
 			},
 			file => {
 				const cached = extensions.get(file)
@@ -457,74 +512,52 @@ export default class PasteRenamePlugin extends Plugin {
 			new Notice('Error: No active file found.')
 			return
 		}
-		const files = await this.scanBatchAttachments(view, sourceFile)
-		if (!files) return
-		const images = files.filter(file => isImageExtension(file.extension, this.attachmentTypes))
+		const scan = await this.scanBatchAttachments(view, sourceFile)
+		if (!scan) return
+		const images = scan.files.filter(file => isImageExtension(file.extension, this.attachmentTypes))
 		if (!images.length) return
 		const { stem, isMeaningful } = generateNewName(this.app, this.settings, sourceFile)
 		if (!isMeaningful) {
 			new Notice('Failed to batch rename images: the generated name is not meaningful')
 			return
 		}
-		await this.renameBatch(sourceFile, images.map(file => ({ file, stem })), new Set(files))
+		await this.renameBatch(sourceFile, images.map(file => ({ file, stem })), scan)
 	}
 
-	async scanBatchAttachments(view: MarkdownView, sourceFile: TFile): Promise<TFile[] | null> {
+	async scanBatchAttachments(view: MarkdownView, sourceFile: TFile) {
 		if (this.unloaded || view.file !== sourceFile) return null
 		try {
-			// The index lags a save, so when a Source save changes the note, wait for Obsidian to index the saved text.
-			// Overlapping scans in any mode share that save, so they all get its result and none reads the index too early.
-			if (view.getMode() === 'source' && !this.savedNotes.has(sourceFile)) {
-				this.savedNotes.set(sourceFile, (async () => {
-					const disk = await this.app.vault.cachedRead(sourceFile)
-					if (this.unloaded || view.file !== sourceFile || view.getMode() !== 'source') return
-					// A late index of the text on disk before this save must not end the wait. Any newer text ends it, even
-					// when another writer replaced this save before indexing; unload ends it with no text.
-					const indexed = view.editor.getValue() === disk ? null
-						: new Promise<void>(resolve => this.indexResolvers.set(sourceFile, indexedText => {
-							if (indexedText !== disk) resolve()
-						}))
-					await view.save()
-					await indexed
-				})().finally(() => {
-					this.savedNotes.delete(sourceFile)
-					this.indexResolvers.delete(sourceFile)
-				}))
-			}
-			await this.savedNotes.get(sourceFile)
+			if (view.getMode() === 'source') await view.save()
 		} catch (error) {
 			console.error('Could not save the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not save the active note before batch rename')
 			return null
 		}
-		if (this.unloaded || view.file !== sourceFile) return null
-		let text: string
+		let index: NoteIndex | null
 		try {
-			text = await this.app.vault.read(sourceFile)
+			index = await this.waitForIndex(sourceFile, view)
 		} catch (error) {
 			console.error('Could not read the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not read the active note before batch rename')
 			return null
 		}
-		return this.unloaded || view.file !== sourceFile ? null : this.findBatchAttachments(sourceFile, text)
-	}
-
-	findBatchAttachments(sourceFile: TFile, text: string): TFile[] {
+		if (!index) return null
 		const files = new Set<TFile>()
 		const include = (file: TFile | null) => {
 			if (file && isEligibleAttachmentExtension(file.extension, this.attachmentTypes)) files.add(file)
 		}
-		for (const file of this.indexedTargets(sourceFile, text, null, 'embeds')) include(file)
-		for (const path of extractGeneratedFigurePaths(text)) include(this.getExactVaultFile(path))
-		return [...files]
+		for (const file of this.indexedTargets(sourceFile, index.text, index.cache, 'embeds')) include(file)
+		for (const { path } of indexedFigures(index.text, index.cache)) include(this.getExactVaultFile(path))
+		return { files: [...files], index }
 	}
 
 	async renameBatch(
 		sourceFile: TFile,
 		tasks: readonly { file: TFile; stem: string }[],
-		attachments: ReadonlySet<TFile>,
+		scan: { files: TFile[]; index: NoteIndex },
 	) {
-		const renamed = new Map<TFile, { oldPath: string; oldStem: string }>()
+		const attachments = new Set(scan.files)
+		const renamed = new Map<string, TFile>()
 		for (const { file, stem } of tasks) {
 			if (this.unloaded) break
 			if (!attachments.has(file) || this.getExactVaultFile(file.path) !== file) {
@@ -532,13 +565,12 @@ export default class PasteRenamePlugin extends Plugin {
 				break
 			}
 			const oldPath = file.path
-			const oldStem = file.basename
-			const proceed = await this.renameFile(file, stem, await this.renameExtension(file), true, () => !this.unloaded)
-			if (file.path !== oldPath) renamed.set(file, { oldPath, oldStem })
+			const proceed = await this.renameFile(file, stem, await this.renameExtension(file), true, () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile)))
+			if (file.path !== oldPath) renamed.set(oldPath, file)
 			if (!proceed) break
 		}
 		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload.
-		if (renamed.size) await this.updateFigures(sourceFile, renamed, renamed)
+		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, scan.index)
 	}
 
 	getExactVaultFile(filePath: string): TFile | null {
@@ -547,7 +579,7 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 	onunload() {
 		this.unloaded = true
-		for (const resolve of [...this.indexResolvers.values()]) resolve()
+		this.wakeIndexWaiters()
 		this.readyNotes = []
 		this.pendingRenameRequests = []
 		const modals = this.modals.slice()

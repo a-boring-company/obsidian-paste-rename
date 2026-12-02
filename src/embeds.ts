@@ -8,8 +8,6 @@ export interface ReferencePath extends EmbedPath {
 	outerLink?: { start: number; end: number; labelEnd: number; path: string }
 	start: number
 	end: number
-	destinationStart: number
-	destinationEnd: number
 }
 
 function findDelimitedEnd(value: string, start: number, opening: string, closing: string): number {
@@ -52,7 +50,6 @@ function findParenthesizedTitleEnd(value: string, start: number): number {
 	return -1
 }
 
-
 function hasLineEnding(value: string): boolean {
 	return value.includes('\n') || value.includes('\r')
 }
@@ -83,13 +80,7 @@ function validTitleTail(value: string, start: number): boolean {
 	return titleEnd >= 0 && value.slice(titleEnd + 1).trim() === ''
 }
 
-interface MarkdownDestination {
-	path: string
-	start: number
-	end: number
-}
-
-function parseMarkdownDestination(raw: string): MarkdownDestination | null {
+function parseMarkdownDestination(raw: string): string | null {
 	const start = skipWhitespace(raw, 0)
 	if (start >= raw.length) return null
 	if (hasBlankLine(raw.slice(0, start))) return null
@@ -107,7 +98,7 @@ function parseMarkdownDestination(raw: string): MarkdownDestination | null {
 		if (index >= raw.length || index === start + 1) return null
 		const path = raw.slice(start + 1, index)
 		if (!path.trim() || !validTitleTail(raw, index + 1)) return null
-		return { path, start: start + 1, end: index }
+		return path
 	}
 	let index = start
 	let depth = 0
@@ -131,7 +122,7 @@ function parseMarkdownDestination(raw: string): MarkdownDestination | null {
 		if (character === ' ' || character === '\t' || character === '\r' || character === '\n') break
 	}
 	if (index === start || depth !== 0 || !validTitleTail(raw, index)) return null
-	return { path: raw.slice(start, index), start, end: index }
+	return raw.slice(start, index)
 }
 
 function parseReferenceAt(value: string, start: number): ReferencePath | null {
@@ -146,8 +137,7 @@ function parseReferenceAt(value: string, start: number): ReferencePath | null {
 		const separator = rawPath.indexOf('|')
 		const path = (separator < 0 ? rawPath : rawPath.slice(0, separator)).trim()
 		if (!path) return null
-		const destinationStart = open + 2 + (rawPath.length - rawPath.trimStart().length)
-		return { kind: 'wiki', path, image, start, end: close + 2, destinationStart, destinationEnd: destinationStart + path.length }
+		return { kind: 'wiki', path, image, start, end: close + 2 }
 	}
 	const altEnd = findDelimitedEnd(value, open, '[', ']')
 	if (altEnd < 0 || value[altEnd + 1] !== '(') return null
@@ -160,16 +150,10 @@ function parseReferenceAt(value: string, start: number): ReferencePath | null {
 		const destination = parseMarkdownDestination(value.slice(altEnd + 2, close))
 		if (!destination) continue
 		return {
-			kind: 'markdown', path: destination.path, image, start, end: close + 1,
-			destinationStart: altEnd + 2 + destination.start, destinationEnd: altEnd + 2 + destination.end,
+			kind: 'markdown', path: destination, image, start, end: close + 1,
 		}
 	}
 	return null
-}
-
-export function extractReferencePath(reference: string): ReferencePath | null {
-	const match = parseReferenceAt(reference, 0)
-	return match && match.start === 0 && match.end === reference.length ? match : null
 }
 
 export function findReferenceOccurrences(value: string): ReferencePath[] {
@@ -195,7 +179,6 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 				occurrences.push({
 					...embed, outerLink: { start: reference.start, end: reference.end, labelEnd, path: reference.path },
 					start: labelStart + embed.start, end: labelStart + embed.end,
-					destinationStart: labelStart + embed.destinationStart, destinationEnd: labelStart + embed.destinationEnd,
 				})
 				offset = embed.end - 1
 			}

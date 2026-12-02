@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { replaceAttachmentReferenceWithFigure } from '../src/attachment-reference'
+import { attachmentFigureReplacement } from '../src/attachment-reference'
 
 describe('attachment reference replacement', () => {
 	const original = '![[assets/old.png]]'
@@ -18,7 +18,9 @@ describe('attachment reference replacement', () => {
 		['![[assets/old.png]] | Sunset', '![[assets/old.png]] | Sunset'],
 	])('preserves surrounding Markdown when converting %j', (content, expected) => {
 		const start = content.indexOf(original)
-		expect(replaceAttachmentReferenceWithFigure(content, start, start + original.length, figure)).toBe(expected)
+		const replacement = attachmentFigureReplacement(content, start, start + original.length, figure)
+		expect(replacement === null ? content : content.slice(0, start) + replacement + content.slice(start + original.length))
+			.toBe(expected)
 	})
 
 })

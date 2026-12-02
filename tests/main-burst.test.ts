@@ -7,7 +7,6 @@ import PasteRenamePlugin, { DEFAULT_SETTINGS } from '../src/main'
 import type { ModalChoice } from '../src/rename-modal'
 import { ImageBatchRenameModal } from '../src/batch'
 import { DEFAULT_ATTACHMENT_TYPE_CONFIG } from '../src/attachment-types'
-import { findReferenceOccurrences } from '../src/embeds'
 import { renderFigure } from '../src/figure'
 import { MarkdownView as MockMarkdownView, noticeMessages, TFile as MockTFile, TAbstractFile as MockTAbstractFile } from './mocks/obsidian'
 
@@ -46,23 +45,60 @@ interface BurstProductionHarnessOptions {
 	deferModify?: boolean
 	metadataResolve?: (link: string) => TFile | null
 	mode?: ReturnType<MarkdownView['getMode']>
+	manualIndex?: boolean
+	deferRenameIndex?: boolean
 }
 
-function cachedMetadataFor(value: string) {
-	const references = findReferenceOccurrences(value).map(reference => {
-		const line = value.slice(0, reference.start).split('\n').length - 1
-		const lineStart = value.lastIndexOf('\n', reference.start - 1) + 1
-		return {
-			link: reference.path,
-			original: value.slice(reference.start, reference.end),
-			position: {
-				start: { line, col: reference.start - lineStart, offset: reference.start },
-				end: { line, col: reference.end - lineStart, offset: reference.end },
-			},
-			image: reference.image,
-		}
+function positionIn(text: string, start: number, end: number) {
+	const location = (offset: number) => ({
+		offset, line: text.slice(0, offset).split('\n').length - 1,
+		col: offset - text.slice(0, offset).lastIndexOf('\n') - 1,
 	})
-	return { cache: { embeds: references.filter(reference => reference.image), links: references.filter(reference => !reference.image) } }
+	return { start: location(start), end: location(end) }
+}
+
+// The default cache covers the simple notes in this harness. Supply explicit
+// index entries for tests whose outcome depends on Obsidian's parsing.
+function cachedMetadataFor(text: string): { cache: CachedMetadata } {
+	const embeds: NonNullable<CachedMetadata['embeds']> = []
+	const frontmatterLinks: NonNullable<CachedMetadata['frontmatterLinks']> = []
+	const links: NonNullable<CachedMetadata['links']> = []
+	const sections: NonNullable<CachedMetadata['sections']> = []
+	const blocks = /<!--[^]*?-->|<figure [^]*?<\/figure>|^(?: {0,3}```| {0,3}~~~)[^]*?^(?: {0,3}```| {0,3}~~~)[^\n]*|^---\r?\n[^]*?^---$|[^\n]+/gm
+	for (const block of text.matchAll(blocks)) {
+		const value = block[0]
+		const type = /^(?:<!--|<figure )/.test(value) ? 'html'
+			: /^(?: {4}|\t|```|~~~)/.test(value) ? 'code'
+			: value.startsWith('---\n') ? 'yaml'
+			: /^- /.test(value) ? 'list' : /^>/.test(value) ? 'blockquote' : 'paragraph'
+		const position = positionIn(text, block.index, block.index + value.length)
+		sections.push({ type, position })
+		if (type === 'yaml') {
+			for (const [, key, original, link] of value.matchAll(/^(\w+): "(\[\[([^\]]+)\]\])"$/gm)) {
+				frontmatterLinks.push({ key, original, link })
+			}
+		}
+		if (type === 'code' || type === 'html' || type === 'yaml') continue
+		const tokens = /`+[^`]*`+|(!?(?:\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|\[[^[\]]*\]\((<[^>]*>|(?:\\.|[^\s()\\]|\([^()]*\))+)\)))/g
+		for (const token of value.matchAll(tokens)) {
+			const [original, reference, wiki, destination] = token
+			if (!reference) continue
+			const raw = wiki ?? destination.replace(/^<|>$/g, '')
+			let link = raw
+			if (!wiki) {
+				try { link = decodeURI(raw) } catch { /* The index leaves malformed escapes alone. */ }
+				link = link.replace(/\\([^\w\s])/g, '$1')
+			}
+			if (/^https?:\/\//.test(link)) continue
+			let offset = block.index + token.index
+			const image = reference.startsWith('!') && text[offset - 1] !== '\\'
+			if (!image && reference.startsWith('!')) offset++
+			const indexed = { link, original: text.slice(offset, block.index + token.index + original.length),
+				position: positionIn(text, offset, block.index + token.index + original.length) }
+			;(image ? embeds : links).push(indexed)
+		}
+	}
+	return { cache: { embeds, links, sections, frontmatterLinks } }
 }
 
 function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
@@ -79,6 +115,19 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	let editorContent = editorInitialContent
 	let diskContent = options.diskContent ?? editorInitialContent
 	let viewData = diskContent
+	let indexedText = diskContent
+	let indexedCache = cachedMetadataFor(diskContent).cache
+	let change: (data: string, cache: CachedMetadata) => void = () => {}
+	let modified: () => void = () => {}
+	const index = (data: string, cache = cachedMetadataFor(data).cache) => {
+		indexedText = data
+		indexedCache = cache
+		change(data, cache)
+	}
+	const indexWrite = () => {
+		modified()
+		if (!options.manualIndex) index(diskContent)
+	}
 	const metadataResolve = (link: string): TFile | null => {
 		if (options.metadataResolve) return options.metadataResolve(link)
 		for (const file of files) if (linkForPath(file.path) === link) return file
@@ -108,7 +157,10 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		getViewData: () => diskContent,
 		// Like Obsidian, a save writes only edits made since the view last loaded or saved the file.
 		save: vi.fn(async () => {
-			if (editorContent !== viewData) diskContent = viewData = editorContent
+			if (editorContent !== viewData) {
+				diskContent = viewData = editorContent
+				indexWrite()
+			}
 		}),
 	}) as unknown as MarkdownView
 	Object.defineProperty(view, 'data', { get: () => viewData })
@@ -119,17 +171,27 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		else refreshEditor()
 	}
 	const renameFile = async (target: TFile, newPath: string) => {
-		const references = findReferenceOccurrences(diskContent)
-			.filter(reference => metadataResolve(getLinkpath(reference.path)) === target)
+		if (indexedText !== diskContent) index(diskContent)
+		const references = [...indexedCache.embeds ?? [], ...indexedCache.links ?? [], ...indexedCache.frontmatterLinks ?? []]
+			.filter(reference => metadataResolve(getLinkpath(reference.link)) === target)
+			.map(reference => {
+				const start = 'position' in reference ? reference.position.start.offset : diskContent.indexOf(reference.original)
+				const destination = /\[\[\s*|\]\(<?/.exec(reference.original)
+				const offset = destination ? destination.index + destination[0].length : 0
+				const oldLink = reference.original.slice(offset).split(/\||\]\]|\)>?|>/)[0]
+				const rawPath = getLinkpath(oldLink)
+				return { start: start + offset, end: start + offset + rawPath.length }
+			}).sort((a, b) => b.start - a.start)
 		filesByPath.delete(target.path)
 		if (target instanceof MockTFile) target.path = newPath
 		filesByPath.set(target.path, target)
 		if (!references.length) return
-		for (const { destinationStart, destinationEnd } of references.reverse()) {
-			diskContent = diskContent.slice(0, destinationStart) + linkForPath(newPath)
-				+ diskContent.slice(destinationStart + getLinkpath(diskContent.slice(destinationStart, destinationEnd)).length)
+		for (const { start, end } of references) {
+			diskContent = diskContent.slice(0, start) + linkForPath(newPath) + diskContent.slice(end)
 		}
 		modify()
+		modified()
+		if (!options.deferRenameIndex) index(diskContent)
 	}
 	const app = {
 		fileManager: {
@@ -138,7 +200,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		},
 		metadataCache: {
 			fileToLinktext: (file: TFile) => linkForPath(file.path),
-			getFileCache: () => cachedMetadataFor(diskContent).cache,
+			getFileCache: () => indexedCache,
 			getFirstLinkpathDest: (link: string) => metadataResolve(link),
 		},
 		vault: {
@@ -146,10 +208,13 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 			readBinary: async () => new ArrayBuffer(0),
 			getAbstractFileByPath: (filePath: string) => filesByPath.get(filePath) ?? null,
 			read: vi.fn(async () => diskContent),
-			cachedRead: async () => diskContent,
-			process: async (_target: TFile, transform: (value: string) => string) => {
-				diskContent = transform(diskContent)
-				modify()
+				process: async (_target: TFile, transform: (value: string) => string) => {
+				const result = transform(diskContent)
+				if (result !== diskContent) {
+					diskContent = result
+					modify()
+					indexWrite()
+				}
 				return diskContent
 			},
 		},
@@ -163,6 +228,9 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	plugin.settings = { ...DEFAULT_SETTINGS, disableRenameNotice: true, imageOutput: options.imageOutput ?? 'html' }
 	return {
 		app,
+		connectEvents: (onChange: typeof change, onModify: typeof modified) => { change = onChange; modified = onModify },
+		index,
+		deleteFile: (file: TFile) => filesByPath.delete(file.path),
 		diskContent: () => diskContent,
 		editor,
 		view,
@@ -193,6 +261,10 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 		addSettingTab: (): void => undefined,
 	})
 	Object.assign(plugin, { loadData: async () => ({ ...plugin.settings }) })
+	harness.connectEvents(
+		(content, cache) => events.get('changed')?.(sourceFile as never, content as never, cache as never),
+		() => events.get('modify')?.(sourceFile as never),
+	)
 	configure?.()
 	await plugin.onload()
 	return {
@@ -208,9 +280,8 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 		fileOpen: () => events.get('file-open')?.(),
 		emptyEditorChange: () => events.get('editor-change')?.(view.editor as never, {} as never),
 		editorChange: () => events.get('editor-change')?.(view.editor as never, view as never),
-		index: (content: string, cache: CachedMetadata = cachedMetadataFor(content).cache) => events.get('changed')?.(
-			sourceFile as never, content as never, cache as never,
-		),
+		index: harness.index,
+		delete: (file: TFile) => { harness.deleteFile(file); events.get('deleted')?.(file as never) },
 	}
 }
 
@@ -275,7 +346,7 @@ it('leaves an attachment linked only by a reference-style definition alone, beca
 	expect(harness.diskContent()).toBe(content)
 })
 
-it('renames every property-only download when the note is not reindexed between renames', async () => {
+it('renames every property-only download in a burst', async () => {
 	const filePaths = ['assets/cover.png', 'assets/banner.png']
 	const harness = createBurstProductionHarness({ filePaths, content: '' })
 	const { app, files, plugin, sourceFile } = harness
@@ -300,11 +371,11 @@ it('renames a property-only attachment created after its link was indexed', asyn
 	const filePath = 'assets/cover.png'
 	const content = `---\ncover: "[[${filePath}]]"\n---`
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content })
-	const { app, files: [file], plugin } = harness
+	const { files: [file], plugin } = harness
+	harness.index(content, { frontmatterLinks: [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }] })
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.autoRename = true
 	plugin.settings.imageNamePattern = 'renamed'
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks: [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }] })
 
 	events.create(file)
 
@@ -315,17 +386,17 @@ it('waits for a link when the indexed property was removed from the open note', 
 	const filePath = 'assets/cover.png'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content: '---\ntitle: Note\n---' })
 	const { app, files: [file], plugin, sourceFile } = harness
-	const events = await registerDownloadEvents(harness)
 	plugin.settings.autoRename = true
 	plugin.settings.imageNamePattern = 'renamed'
+	const content = `---\ncover: "[[${filePath}]]"\n---`
 	const frontmatterLinks = [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }]
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks })
+	harness.index(content, { frontmatterLinks })
+	const events = await registerDownloadEvents(harness)
 
 	events.create(file)
 	await new Promise<void>(resolve => setImmediate(resolve))
 	expect(file.path).toBe(filePath)
 
-	const content = `---\ncover: "[[${filePath}]]"\n---`
 	await app.vault.process(sourceFile, () => content)
 	events.index(content, { frontmatterLinks })
 
@@ -335,11 +406,11 @@ it('waits for a link when the indexed property was removed from the open note', 
 it('leaves a file alone in Reading view when the note only shows link-like text the index does not list', async () => {
 	const filePath = 'assets/manual.pdf'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content: `\\[Manual](${filePath})`, mode: 'preview' })
-	const { app, files: [file], plugin } = harness
+	const { files: [file], plugin } = harness
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.handleAllAttachments = true
 	plugin.settings.autoRename = true
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({})
+	harness.index(harness.diskContent(), {})
 
 	events.create(file)
 	await new Promise<void>(resolve => setImmediate(resolve))
@@ -351,11 +422,10 @@ it('renames an attachment in Reading view when its link was indexed before the f
 	const filePath = 'assets/photo.png'
 	const content = `![[${filePath}]]`
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content, mode: 'preview' })
-	const { app, files: [file], plugin } = harness
+	const { files: [file], plugin } = harness
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.autoRename = true
 	plugin.settings.imageNamePattern = 'renamed'
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ embeds: [{ link: filePath, original: content, position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: content.length, offset: content.length } } }] })
 
 	events.create(file)
 
@@ -409,7 +479,7 @@ it.each([
 		const confirmation = new Promise<void>(resolve => { confirm = resolve })
 		const dialogText: string[] = []
 		dialogDecision = async () => {
-			dialogText.push(editor.getValue())
+			dialogText.push(harness.diskContent())
 			await confirmation
 			return { action: 'rename', name: 'source', applyToRemaining: false }
 		}
@@ -452,7 +522,7 @@ it.each([
 		))
 		expect(harness.diskContent()).toBe(expected)
 		expect(editor.getValue()).toBe(preview ? remote : expected)
-		expect(dialogText.every(text => preview ? text === remote : !text.includes('![](https://'))).toBe(true)
+		expect(dialogText.every(text => !text.includes('![](https://'))).toBe(true)
 		expect(noticeMessages).toEqual([])
 	} finally {
 		vi.useRealTimers()
@@ -547,16 +617,20 @@ it('ignores a deferred tab without a file when recording open notes', async () =
 	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
 })
 
-it('opens the rename dialog for an encoded paste before indexing', async () => {
+it('opens the rename dialog for an encoded paste after indexing', async () => {
 	const initial = 'Opening paragraph.\n\n'
 	const harness = createBurstProductionHarness({
 		filePaths: ['assets/Pasted image 20261203010202.png'],
-		content: initial,
+		content: initial, manualIndex: true,
 	})
 	const { editor, files: [file], plugin } = harness
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.imageNamePattern = 'Note'
-	chooseRename({ action: 'rename', name: 'renamed', applyToRemaining: false })
+	const dialogs: string[] = []
+	dialogDecision = () => {
+		dialogs.push(harness.diskContent())
+		return { action: 'rename', name: 'renamed', applyToRemaining: false }
+	}
 
 	events.create(file)
 	await Promise.resolve()
@@ -565,13 +639,18 @@ it('opens the rename dialog for an encoded paste before indexing', async () => {
 	expect(harness.diskContent()).toBe(initial)
 	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
+	expect(file.path).toBe('assets/Pasted image 20261203010202.png')
+	expect(dialogs).toEqual([])
+	events.index(harness.diskContent())
+	await settle()
 
 	expect(file.path).toBe('assets/renamed.png')
+	expect(dialogs).toEqual(['Opening paragraph.\n\n![](assets/Pasted%20image%2020261203010202.png)'])
 })
 
-it('renames a live ordinary attachment link before indexing', async () => {
+it('renames a live ordinary attachment link after indexing', async () => {
 	const oldPath = 'assets/report.zip'
-	const harness = createBurstProductionHarness({ filePaths: [oldPath], content: '' })
+	const harness = createBurstProductionHarness({ filePaths: [oldPath], content: '', manualIndex: true })
 	const { editor, files: [file], plugin } = harness
 	const events = await registerDownloadEvents(harness)
 	plugin.settings.imageNamePattern = 'source'
@@ -583,11 +662,15 @@ it('renames a live ordinary attachment link before indexing', async () => {
 	editor.transaction({ changes: [{ from: start, to: start, text: indent }] })
 	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
+	events.index(indent, {})
 	expect(file.path).toBe(oldPath)
 
 	editor.transaction({ changes: [{ from: start, to: { line: 0, ch: 4 }, text: '' }] })
 	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
+	expect(file.path).toBe(oldPath)
+	events.index(harness.diskContent())
+	await settle()
 
 	expect(file.path).toBe('assets/source.zip')
 	expect(editor.getValue()).toBe('[Report](assets/source.zip)')
@@ -712,11 +795,11 @@ it.each([
 	['svg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpg', '\xff\xd8\xff', 'jpg'],
 	['png', 'RIFF\x00\x00\x00\x00WEBP', 'png', 'webp'],
-])('renames a pasted .%s using the final extension before indexing', async (original, header, extension, excludedFormat?) => {
+])('renames a pasted .%s using the final extension after indexing', async (original, header, extension, excludedFormat?) => {
 	const oldPath = `assets/pasted.${original}`
 	const harness = createBurstProductionHarness({
 		filePaths: [oldPath, `assets/Note.${extension}`, 'assets/Note-9.png'],
-		content: '',
+		content: '', manualIndex: true,
 	})
 	const { app, editor, files, plugin } = harness
 	const events = await registerDownloadEvents(harness)
@@ -732,6 +815,9 @@ it.each([
 	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: `![](${oldPath})` }] })
 	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
+	expect(file.path).toBe(oldPath)
+	events.index(harness.diskContent())
+	await settle()
 
 	expect(file.path).toBe(expectedPath)
 	const expected = renderFigure({ src: expectedPath, stem, width: 80 })
@@ -965,7 +1051,7 @@ describe('attachment bursts', () => {
 
 	it('updates repeated occurrences while preserving container links in the live editor', async () => {
 		const paths = ['assets/a.png', 'assets/b.png']
-		const content = `![[${paths[0]}]]\n- ![[${paths[0]}]]\n![[${paths[1]}]]`
+		const content = `![[${paths[0]}]]\n- ![[${paths[0]}]]\n\n![[${paths[1]}]]`
 		const harness = createBurstProductionHarness({ filePaths: paths, content, imageOutput: 'html' })
 		const { editor, files, plugin } = harness
 		plugin.settings.imageNamePattern = 'default'
@@ -981,6 +1067,7 @@ describe('attachment bursts', () => {
 			renderFigure({ src: firstPath, stem: 'a-much-longer-confirmed', width: plugin.settings.imageWidth }),
 			'',
 			`- ![[${firstPath}]]`,
+			'',
 			renderFigure({ src: secondPath, stem: 'default', width: plugin.settings.imageWidth }),
 		].join('\n')
 		expect(editor.getValue()).toBe(expectedContent)
@@ -1142,51 +1229,55 @@ it('renames only embedded files present in the index after saving the Source vie
 	const content = ['`![[code.png]]`', '', '    ![[indented.png]]', '', '![[unindexed.png]]', '', embed].join('\n')
 	const harness = createBurstProductionHarness({
 		filePaths: ['assets/old.png', 'assets/code.png', 'assets/indented.png', 'assets/unindexed.png'],
-		content, diskContent: '', imageOutput: 'markdown',
+		content, diskContent: '', imageOutput: 'markdown', manualIndex: true,
 		linkForPath: path => path.split('/').pop() ?? path,
 	})
-	const { app, diskContent, files } = harness
-	vi.spyOn(app.metadataCache, 'getFileCache').mockImplementation(() =>
-		cachedMetadataFor(diskContent().includes(embed) ? embed : '').cache)
+	const { diskContent, files } = harness
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand('batch-rename-all-images')
 	await settle()
 	expect(files[0].path).toBe('assets/old.png')
-	events.index(content)
+	events.index(content, { embeds: [{
+		link: 'old.png#anchor', original: embed, position: positionIn(content, content.indexOf(embed), content.length),
+	}] })
 
 	await vi.waitFor(() => expect(diskContent()).toBe(content.replace('old.png', 'source.png')))
 	expect(files.map(file => file.path)).toEqual(['assets/source.png', 'assets/code.png', 'assets/indented.png', 'assets/unindexed.png'])
 })
 
-it('gives overlapping batch scans in either mode one save, one index wait and the same result', async () => {
+it('gives overlapping Source and Reading batch commands the current disk index', async () => {
 	const content = '![[assets/old.png]]'
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '', manualIndex: true })
 	const { app, plugin, view, sourceFile, files: [file] } = harness
-	let releaseRead = () => {}
-	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
-	const save = vi.spyOn(view, 'save')
 	const events = await registerDownloadEvents(harness)
 	const readingView = Object.assign(new MockMarkdownView(), { file: sourceFile, getMode: () => 'preview' }) as unknown as MarkdownView
+	let active = view
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view }, { view: readingView }], getActiveViewOfType: () => active })
 
-	const rename = plugin.batchRenameAllImages()
-	const sourceScan = plugin.scanBatchAttachments(view, sourceFile)
-	await settle()
-	const readingScan = plugin.scanBatchAttachments(readingView, sourceFile)
-	releaseRead()
+	events.runCommand(instantBatchCommand)
+	active = readingView
+	events.runCommand(patternBatchCommand)
+	const [modal] = plugin.modals
+	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
+	const { tbody, rendered } = createBatchPreview()
+	modal.invalidateBatchInput('namePattern', '^old$')
+	modal.invalidateBatchInput('nameReplace', 'reading')
+	const preview = modal.matchImageNames(tbody)
+
 	await settle()
 	expect(file.path).toBe('assets/old.png')
+	expect(rendered).not.toContain('reading.png')
 	events.index(content)
-
-	expect(await Promise.all([sourceScan, readingScan])).toEqual([[file], [file]])
-	await rename
+	await preview
+	expect(rendered).toContain('reading.png')
+	await settle()
 	expect(file.path).toBe('assets/source.png')
-	expect(save).toHaveBeenCalledTimes(1)
 })
 
 it('keeps waiting when an index event for an earlier save arrives after the batch saves', async () => {
 	const content = '![[assets/old.png]]'
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '', manualIndex: true })
 	const { files: [file] } = harness
 	const events = await registerDownloadEvents(harness)
 
@@ -1203,30 +1294,35 @@ it('keeps waiting when an index event for an earlier save arrives after the batc
 it('ends the batch index wait when another writer replaces the save before indexing', async () => {
 	const content = '![[assets/old.png]]'
 	const synced = `${content}\nSynced`
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
-	const { files: [file] } = harness
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '', manualIndex: true })
+	const { app, sourceFile, files: [file] } = harness
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand(instantBatchCommand)
 	await settle()
+	await app.vault.process(sourceFile, () => synced)
 	events.index(synced)
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
-it('waits for the index when an embed is typed while the batch reads the note', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
-	const { app, view, files: [file] } = harness
-	let releaseRead = () => {}
-	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
+it('waits for an embed typed during a batch save to be indexed', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '', manualIndex: true })
+	const { view, files: [file] } = harness
+	const save = view.save.bind(view)
+	let releaseSave = () => {}
+	const heldSave = new Promise<void>(resolve => { releaseSave = resolve })
+	vi.spyOn(view, 'save').mockImplementationOnce(async () => { await heldSave; await save() })
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand(instantBatchCommand)
-	view.editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/old.png]]' }] })
-	releaseRead()
+	view.editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: content }] })
+	releaseSave()
 	await settle()
+	expect(harness.diskContent()).toBe(content)
 	expect(file.path).toBe('assets/old.png')
-	events.index('![[assets/old.png]]')
+	events.index(content)
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
@@ -1257,24 +1353,23 @@ it.each([['production', 0], ['development', 2]] as const)('adds the batch ribbon
 	expect(ribbon).toHaveBeenCalledTimes(count)
 })
 
-it('stops the batch save when the pane leaves the note during the disk read', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', diskContent: '' })
-	const { app, view, sourceFile } = harness
-	let releaseRead = () => {}
-	vi.spyOn(app.vault, 'cachedRead').mockReturnValue(new Promise(resolve => { releaseRead = () => resolve('') }))
-	const save = vi.spyOn(view, 'save')
+it('abandons a waiting batch scan when the initiating pane leaves the note', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '', manualIndex: true })
+	const { plugin, view, sourceFile, files: [file] } = harness
 	const events = await registerDownloadEvents(harness)
 
-	events.runCommand(instantBatchCommand)
-	view.file = new MockTFile('Other.md') as unknown as TFile
-	releaseRead()
+	const batch = plugin.batchRenameAllImages()
 	await settle()
-	view.file = sourceFile
-	vi.mocked(app.vault.cachedRead).mockResolvedValue('![[assets/old.png]]')
-	events.runCommand(instantBatchCommand)
+	view.file = createFile('Other.md')
+	events.fileOpen()
+	await batch
+	expect(file.path).toBe('assets/old.png')
 
-	expect(save).not.toHaveBeenCalled()
-	await vi.waitFor(() => expect(harness.files[0].path).toBe('assets/source.png'))
+	view.file = sourceFile
+	events.index(content)
+	await plugin.batchRenameAllImages()
+	expect(file.path).toBe('assets/source.png')
 })
 
 it('releases the index wait when the save fails, so a later clean scan runs', async () => {
@@ -1286,9 +1381,9 @@ it('releases the index wait when the save fails, so a later clean scan runs', as
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand('batch-rename-all-images')
-	events.runCommand('batch-rename-all-images')
 	await settle()
-	expect(noticeMessages).toEqual(['Could not save the active note before batch rename', 'Could not save the active note before batch rename'])
+	expect(noticeMessages).toEqual(['Could not save the active note before batch rename'])
+	expect(file.path).toBe('assets/old.png')
 	await save()
 	events.runCommand('batch-rename-all-images')
 
@@ -1297,7 +1392,7 @@ it('releases the index wait when the save fails, so a later clean scan runs', as
 
 it('stops a batch quietly when unloaded while waiting for the saved note to be indexed', async () => {
 	const content = '![[assets/old.png]]'
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '', manualIndex: true })
 	const { plugin, files: [file] } = harness
 	const events = await registerDownloadEvents(harness)
 
@@ -1544,7 +1639,8 @@ it.each([
 it.each([
 	['save', 'Could not save the active note before batch rename'],
 	['read', 'Could not read the active note before batch rename'],
-	['index', 'Could not batch rename images'],
+	['index', 'Could not read the active note before batch rename'],
+	['resolution', 'Could not batch rename images'],
 	['rename', 'Failed to rename source.png: Error: unavailable'],
 ] as const)('preserves text and reports a batch %s failure', async (step, notice) => {
 	const path = 'assets/old.png'
@@ -1555,6 +1651,7 @@ it.each([
 	if (step === 'save') vi.spyOn(view, 'save').mockRejectedValue(error)
 	if (step === 'read') vi.spyOn(app.vault, 'read').mockRejectedValue(error)
 	if (step === 'index') vi.spyOn(app.metadataCache, 'getFileCache').mockImplementation(() => { throw error })
+	if (step === 'resolution') vi.spyOn(app.metadataCache, 'getFirstLinkpathDest').mockImplementation(() => { throw error })
 	if (step === 'rename') vi.spyOn(app.fileManager, 'renameFile').mockRejectedValue(error)
 	const events = await registerDownloadEvents(harness)
 
@@ -1615,9 +1712,9 @@ it.each([
 
 it('skips a cached embed that is no longer in the note text when a batch starts', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: 'The embed was removed outside Obsidian.', mode: 'preview' })
-	const { app, files: [file] } = harness
+	const { files: [file] } = harness
 	const original = '![[assets/old.png]]'
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ embeds: [{ link: 'assets/old.png', original, position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: original.length, offset: original.length } } }] })
+	harness.index(original)
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand(instantBatchCommand)
@@ -1631,7 +1728,6 @@ it('retargets an existing figure for a completed batch rename when unloaded befo
 	const content = figures.join('\n\n')
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content })
 	const { app, plugin } = harness
-	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({})
 	const rename = app.fileManager.renameFile.bind(app.fileManager)
 	vi.spyOn(app.fileManager, 'renameFile').mockImplementation(async (file, destination) => {
 		await rename(file, destination)
@@ -1778,7 +1874,6 @@ it.each(['before preview', 'during save', 'during read', 'before confirmation', 
 it('finds a generated figure even if the note has no indexed embeds', async () => {
 	const path = 'assets/old.png'
 	const harness = createBurstProductionHarness({ filePaths: [path], content: renderFigure({ src: path, stem: 'old', width: 50 }) })
-	vi.spyOn(harness.app.metadataCache, 'getFileCache').mockReturnValue({})
 	const events = await registerDownloadEvents(harness)
 	events.runCommand(instantBatchCommand)
 	await settle()
@@ -1836,13 +1931,13 @@ it.each(['removed file', 'failed rename', 'partially failed rename', 'empty defa
 	},
 )
 
-it('abandons a create burst if its Source pane closes while saving', async () => {
+it.each(['reading', 'saving'])('abandons a create burst if its Source pane closes while %s', async step => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content })
 	const { app, view, files: [file] } = harness
-	vi.spyOn(view, 'save').mockImplementation(async () => {
-		Object.assign(app.workspace, { getLeavesOfType: () => [] })
-	})
+	const close = () => Object.assign(app.workspace, { getLeavesOfType: () => [] })
+	if (step === 'reading') vi.spyOn(app.vault, 'read').mockImplementationOnce(async () => { close(); return content })
+	else vi.spyOn(view, 'save').mockImplementation(async () => { close() })
 	await runCreateBurst(harness, [file], true)
 	expect(file.path).toBe('assets/old.png')
 	expect(harness.diskContent()).toBe(content)
@@ -1910,5 +2005,323 @@ it('ignores a pending note index event after its last Markdown pane closes', asy
 	events.index(content)
 	await settle()
 	expect(file.path).toBe('assets/old.png')
+	expect(harness.diskContent()).toBe(content)
+})
+
+it.each(['source', 'preview'] as const)('waits in %s mode when an autosave is on disk before its index event', async mode => {
+	const content = '![[assets/new.png]]'
+	const harness = createBurstProductionHarness({
+		filePaths: ['assets/new.png'], content: '', mode, manualIndex: true, imageOutput: 'markdown',
+	})
+	const { app, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	events.index('')
+	await app.vault.process(sourceFile, () => content)
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+	expect(file.path).toBe('assets/new.png')
+	events.index(content)
+	await settle()
+
+	expect(file.path).toBe('assets/source.png')
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+})
+
+it('keeps a file named in inline and fenced code pending until a real link is indexed', async () => {
+	const path = 'assets/code.png'
+	const embed = '![[assets/code.png]]'
+	const literal = '`' + embed + '`\n\n```md\n' + embed + '\n```'
+	const harness = createBurstProductionHarness({ filePaths: [path], content: '', manualIndex: true, imageOutput: 'markdown' })
+	const { editor, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	events.index('', {})
+	events.create(file)
+	const start = { line: 0, ch: 0 }
+	editor.transaction({ changes: [{ from: start, to: start, text: literal }] })
+	events.editorChange()
+	await settle()
+	events.index(literal, {})
+	await settle()
+
+	expect(file.path).toBe(path)
+	expect(harness.diskContent()).toBe(literal)
+	const linked = literal + '\n\n' + embed
+	await harness.app.vault.process(harness.sourceFile, () => linked)
+	events.index(linked, { embeds: [{ link: path, original: embed, position: positionIn(linked, linked.lastIndexOf(embed), linked.length) }] })
+	await settle()
+
+	expect(file.path).toBe('assets/source.png')
+	expect(harness.diskContent()).toBe(literal + '\n\n![[assets/source.png]]')
+})
+
+it('keeps a lazy list embed and converts a top-level embed after a literal comment opener', async () => {
+	const path = 'assets/photo.png'
+	const embed = '![[assets/photo.png]]'
+	const list = '- item\n' + embed
+	const prefix = list + '\n\n`<!--`\n\n'
+	const content = prefix + embed
+	const harness = createBurstProductionHarness({ filePaths: [path], content, manualIndex: true })
+	const { files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	events.index(content, {
+		embeds: [content.indexOf(embed), prefix.length].map(start => ({
+			link: path, original: embed, position: positionIn(content, start, start + embed.length),
+		})),
+		sections: [
+			{ type: 'list', position: positionIn(content, 0, list.length) },
+			{ type: 'paragraph', position: positionIn(content, prefix.length, content.length) },
+		],
+	})
+	events.create(file)
+	await settle()
+
+	expect(harness.diskContent()).toBe(prefix + renderFigure({ src: path, stem: 'photo', width: 80 }))
+})
+
+it('waits during both pattern preview and confirmation when autosave is ahead of the index', async () => {
+	const oldPath = 'assets/old.png'
+	const embed = '![[assets/old.png]]'
+	const literal = '`' + embed + '`'
+	const harness = createBurstProductionHarness({ filePaths: [oldPath], content: '', manualIndex: true })
+	const { app, sourceFile, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	await app.vault.process(sourceFile, () => embed)
+	events.runCommand(patternBatchCommand)
+	const [modal] = plugin.modals
+	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
+	const { tbody, rendered } = createBatchPreview()
+	modal.invalidateBatchInput('namePattern', '^old$')
+	modal.invalidateBatchInput('nameReplace', 'new')
+	const preview = modal.matchImageNames(tbody)
+	await settle()
+	expect(rendered).not.toContain('new.png')
+	events.index(embed)
+	await preview
+	expect(rendered).toContain('new.png')
+
+	await app.vault.process(sourceFile, () => literal)
+	const confirmation = modal.renameAll()
+	await settle()
+	expect(file.path).toBe(oldPath)
+	events.index(literal, {})
+	await confirmation
+	expect(file.path).toBe(oldPath)
+	expect(harness.diskContent()).toBe(literal)
+	expect(noticeMessages).toEqual(['Could not revalidate old.png in the active note'])
+})
+
+it('abandons a waiting batch scan when its note is deleted', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '', manualIndex: true })
+	const { plugin, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+
+	const batch = plugin.batchRenameAllImages()
+	await settle()
+	events.delete(sourceFile)
+	await batch
+
+	expect(file.path).toBe('assets/old.png')
+	expect(noticeMessages).toEqual([])
+})
+
+it('retries on the latest indexed text and updates an owned figure after a literal comment opener', async () => {
+	const path = 'assets/old.png'
+	const oldFigure = renderFigure({ src: path, stem: 'old', width: 45 }).replace(/\n/g, '\r\n')
+	const prefix = '`<!--`\r\n\r\n'
+	const embed = '![[assets/old.png]]'
+	const content = prefix + oldFigure + '\r\n\r\n' + embed
+	const fixture = (text: string, original: string, link: string): CachedMetadata => ({
+		sections: [
+			{ type: 'html', position: positionIn(text, prefix.length, prefix.length + oldFigure.length) },
+			{ type: 'paragraph', position: positionIn(text, text.indexOf(original), text.indexOf(original) + original.length) },
+		],
+		embeds: [{ link, original, position: positionIn(text, text.indexOf(original), text.indexOf(original) + original.length) }],
+	})
+	const harness = createBurstProductionHarness({ filePaths: [path], content, manualIndex: true, deferRenameIndex: true })
+	const { app, plugin, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	events.index(content, fixture(content, embed, path))
+	plugin.settings.imageNamePattern = 'a_much_longer_name'
+
+	const batch = plugin.batchRenameAllImages()
+	await settle()
+	expect(file.path).toBe('assets/a_much_longer_name.png')
+	const renamedEmbed = '![[assets/a_much_longer_name.png]]'
+	expect(harness.diskContent()).toBe(content.replace(embed, renamedEmbed))
+
+	const appended = harness.diskContent() + '\r\n\r\nOutside edit'
+	await app.vault.process(sourceFile, () => appended)
+	events.index(content, fixture(content, embed, path))
+	await settle()
+	expect(harness.diskContent()).toBe(appended)
+	events.index(appended, fixture(appended, renamedEmbed, file.path))
+	await batch
+
+	const newFigure = (width: number) => renderFigure({ src: file.path, stem: file.basename, width })
+	expect(harness.diskContent()).toBe(prefix + newFigure(45).replace(/\n/g, '\r\n') + '\r\n\r\n'
+		+ newFigure(80) + '\r\n\r\nOutside edit')
+})
+
+it.each(['before', 'after', 'around'] as const)('retargets a figure when native links %s it are rewritten just before unload', async placement => {
+	const path = 'assets/old.png'
+	const oldFigure = renderFigure({ src: path, stem: 'old', width: 45 })
+	const embed = '![[assets/old.png]]'
+	const note = (link: string, figure: string) => [
+		...placement === 'after' ? [] : [link], figure, ...placement === 'before' ? [] : [link],
+	].join('\n\n')
+	const content = note(embed, oldFigure)
+	const harness = createBurstProductionHarness({ filePaths: [path], content, deferRenameIndex: true })
+	const { plugin, files: [file] } = harness
+	await registerDownloadEvents(harness)
+
+	const batch = plugin.batchRenameAllImages()
+	await settle()
+	expect(harness.diskContent()).toBe(note('![[assets/source.png]]', oldFigure))
+	plugin.onunload()
+	await batch
+
+	expect(harness.diskContent()).toBe(note('![[assets/source.png]]', renderFigure({ src: file.path, stem: file.basename, width: 45 })))
+})
+
+it('leaves the native Markdown rewrite intact when unload cancels a create figure wait', async () => {
+	const path = 'assets/photo.png'
+	const harness = createBurstProductionHarness({ filePaths: [path], content: '![[assets/photo.png]]', deferRenameIndex: true })
+	const { plugin, files: [file] } = harness
+	await runCreateBurst(harness, [file], true)
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+	plugin.onunload()
+	await settle()
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+})
+
+it.each([false, true])('keeps a pending attachment when its link is removed during confirmation (index lag: %s)', async manualIndex => {
+	const path = 'assets/old.png'
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: [path], content, imageOutput: 'markdown', manualIndex })
+	const { app, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	let finish: (choice: ModalChoice) => void = () => { throw new Error('Dialog did not open') }
+	const decision = new Promise<ModalChoice>(resolve => { finish = resolve })
+	dialogDecision = () => decision
+	events.create(file)
+	await settle()
+
+	await app.vault.process(sourceFile, () => '`' + content + '`')
+	finish({ action: 'rename', name: 'confirmed', applyToRemaining: false })
+	await settle()
+	expect(file.path).toBe(path)
+	expect(harness.diskContent()).toBe('`' + content + '`')
+
+	await app.vault.process(sourceFile, () => content)
+	events.index(content)
+	await settle()
+	expect(file.path).toBe('assets/confirmed.png')
+	expect(harness.diskContent()).toBe('![[assets/confirmed.png]]')
+})
+
+it('leaves a confirmed download pending if its note closes during revalidation', async () => {
+	const path = 'assets/old.png'
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: [path], content })
+	const { app, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	let finish: (choice: ModalChoice) => void = () => { throw new Error('Dialog did not open') }
+	const decision = new Promise<ModalChoice>(resolve => { finish = resolve })
+	dialogDecision = () => decision
+	events.create(file)
+	await settle()
+
+	vi.spyOn(app.vault, 'read').mockImplementationOnce(async () => {
+		Object.assign(app.workspace, { getLeavesOfType: () => [] })
+		events.layoutChange()
+		return content
+	})
+	finish({ action: 'rename', name: 'confirmed', applyToRemaining: false })
+	await settle()
+
+	expect(file.path).toBe(path)
+	expect(harness.diskContent()).toBe(content)
+})
+
+it('renames the ordinary link indexed inside an escaped embed marker', async () => {
+	const path = 'assets/escaped.png'
+	const content = String.raw`\![[assets/escaped.png]]`
+	const harness = createBurstProductionHarness({ filePaths: [path], content, deferRenameIndex: true })
+	const { files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	events.index(content, { links: [{ link: path, original: content.slice(2), position: positionIn(content, 2, content.length) }] })
+	plugin.settings.autoRename = true
+	events.create(file)
+	await settle()
+
+	expect(file.path).toBe('assets/source.png')
+	const rewritten = String.raw`\![[assets/source.png]]`
+	events.index(rewritten, {
+		links: [{ link: file.path, original: rewritten.slice(2), position: positionIn(rewritten, 2, rewritten.length) }],
+	})
+	await settle()
+	expect(harness.diskContent()).toBe(rewritten)
+})
+
+it('preserves an embed whose offset belongs to an older startup index', async () => {
+	const path = 'assets/photo.png'
+	const embed = '![[assets/photo.png]]'
+	const indexed = embed + '\n\n' + embed
+	const current = embed + '\n\nOutside edit\n\n' + embed
+	const harness = createBurstProductionHarness({ filePaths: [path], content: current })
+	harness.index(indexed)
+	const events = await registerDownloadEvents(harness)
+	events.create(harness.files[0])
+	await settle()
+
+	const figure = renderFigure({ src: path, stem: 'photo', width: 80 })
+	expect(harness.diskContent()).toBe(figure + '\n\nOutside edit\n\n' + embed)
+})
+
+it('leaves a figure alone if its last indexed HTML cannot be located after unload', async () => {
+	const path = 'assets/old.png'
+	const oldFigure = renderFigure({ src: path, stem: 'old', width: 45 })
+	const embed = '![[assets/old.png]]'
+	const content = [embed, oldFigure, embed].join('\n\n')
+	const harness = createBurstProductionHarness({ filePaths: [path], content, manualIndex: true, deferRenameIndex: true })
+	const { app, plugin, sourceFile } = harness
+	await registerDownloadEvents(harness)
+
+	const batch = plugin.batchRenameAllImages()
+	await settle()
+	const rewritten = harness.diskContent().replace(oldFigure, 'Replaced while indexing')
+	await app.vault.process(sourceFile, () => rewritten)
+	plugin.onunload()
+	await batch
+
+	expect(harness.diskContent()).toBe('![[assets/source.png]]\n\nReplaced while indexing\n\n![[assets/source.png]]')
+})
+
+it('expires a download if all original panes close while its link is being removed', async () => {
+	const path = 'assets/old.png'
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: [path], content, imageOutput: 'markdown' })
+	const { app, view, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view }] })
+	let finish: (choice: ModalChoice) => void = () => { throw new Error('Dialog did not open') }
+	const decision = new Promise<ModalChoice>(resolve => { finish = resolve })
+	dialogDecision = () => decision
+	events.create(file)
+	await settle()
+
+	Object.assign(app.workspace, { getLeavesOfType: () => [] })
+	events.layoutChange()
+	await app.vault.process(sourceFile, () => '')
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view }] })
+	finish({ action: 'rename', name: 'confirmed', applyToRemaining: false })
+	await settle()
+	await app.vault.process(sourceFile, () => content)
+	await settle()
+
+	expect(file.path).toBe(path)
 	expect(harness.diskContent()).toBe(content)
 })
