@@ -216,8 +216,8 @@ export default class PasteRenamePlugin extends Plugin {
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (!requests.length || !view) return
 		const inSourceMode = view.getMode() === 'source'
-		const content = inSourceMode ? view.editor.getValue() : indexedText
-		if (content === undefined || (inSourceMode && cache && indexedText !== content)) return
+		const content = inSourceMode ? view.editor.getValue() : indexedText ?? view.getViewData()
+		if (inSourceMode && cache && indexedText !== content) return
 		const exact = cache ?? null
 		const references = this.createReferences(content, exact)
 		const candidates = exact ? references : references.filter(reference => {
@@ -225,11 +225,9 @@ export default class PasteRenamePlugin extends Plugin {
 			const prefix = content.slice(lineStart, reference.start)
 			return !/^(?: {4}|\t)/.test(prefix)
 		})
-		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
-		const targets = new Set(candidates.map(reference => resolve(reference.link)))
-		// A property link indexed before its file was created gets no new index event, so read it from the cache.
-		const propertyTargets = new Set((exact ?? this.app.metadataCache.getFileCache(sourceFile))?.frontmatterLinks?.map(reference => resolve(reference.link)))
-		const ready = requests.filter(request => targets.has(request.file) || propertyTargets.has(request.file))
+		const targets = this.indexedTargets(sourceFile, content, exact)
+		for (const reference of candidates) targets.add(this.resolveAttachment(sourceFile, reference.link))
+		const ready = requests.filter(request => targets.has(request.file))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
 		this.readyBursts.push({ sourceFile, requests: ready })
@@ -305,6 +303,14 @@ export default class PasteRenamePlugin extends Plugin {
 		if (skipped && !this.unloaded) {
 			new Notice(`Skipped ${skipped} attachment${skipped === 1 ? '' : 's'} because the requested change${skipped === 1 ? '' : 's'} could not be applied.`)
 		}
+	}
+
+	// The index can lag edits, and a link indexed before its file existed gets no new index event, so take cached
+	// links from the index and keep those whose text is still in the note.
+	indexedTargets(sourceFile: TFile, content: string, cache: CachedMetadata | null, only?: 'embeds'): Set<TFile | null> {
+		const indexed = cache ?? this.app.metadataCache.getFileCache(sourceFile)
+		const references = only ? indexed?.embeds ?? [] : [...indexed?.embeds ?? [], ...indexed?.links ?? [], ...indexed?.frontmatterLinks ?? []]
+		return new Set(references.filter(reference => content.includes(reference.original)).map(reference => this.resolveAttachment(sourceFile, reference.link)))
 	}
 
 	resolveAttachment(sourceFile: TFile, link: string): TFile | null {
@@ -461,8 +467,7 @@ export default class PasteRenamePlugin extends Plugin {
 		const include = (file: TFile | null) => {
 			if (file && isEligibleAttachmentExtension(file.extension, this.attachmentTypes)) files.add(file)
 		}
-		const embeds = this.app.metadataCache.getFileCache(sourceFile)?.embeds ?? []
-		for (const { link } of embeds) include(this.resolveAttachment(sourceFile, link))
+		for (const file of this.indexedTargets(sourceFile, text, null, 'embeds')) include(file)
 		for (const path of extractGeneratedFigurePaths(text)) include(this.getExactVaultFile(path))
 		return [...files]
 	}

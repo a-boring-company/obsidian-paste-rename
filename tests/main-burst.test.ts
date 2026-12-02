@@ -104,6 +104,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	const view = Object.assign(new MockMarkdownView(), {
 		file: sourceFile, editor,
 		getMode: () => options.mode ?? 'source',
+		getViewData: () => diskContent,
 		save: vi.fn(async () => { diskContent = editorContent }),
 	}) as unknown as MarkdownView
 	const modify = () => {
@@ -297,6 +298,36 @@ it('renames a property-only attachment created after its link was indexed', asyn
 	plugin.settings.autoRename = true
 	plugin.settings.imageNamePattern = 'renamed'
 	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks: [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }] })
+
+	events.create(file)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
+})
+
+it('leaves an attachment pending when its indexed property was removed from the open note', async () => {
+	const filePath = 'assets/cover.png'
+	const harness = createBurstProductionHarness({ filePaths: [filePath], content: '---\ntitle: Note\n---' })
+	const { app, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ frontmatterLinks: [{ key: 'cover', link: filePath, original: `[[${filePath}]]` }] })
+
+	events.create(file)
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(file.path).toBe(filePath)
+	expect(plugin.pendingRenameRequests.map(request => request.file)).toEqual([file])
+})
+
+it('renames an attachment in Reading view when its link was indexed before the file arrived', async () => {
+	const filePath = 'assets/photo.png'
+	const content = `![[${filePath}]]`
+	const harness = createBurstProductionHarness({ filePaths: [filePath], content, mode: 'preview' })
+	const { app, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	plugin.settings.imageNamePattern = 'renamed'
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ embeds: [{ link: filePath, original: content, position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: content.length, offset: content.length } } }] })
 
 	events.create(file)
 
@@ -1180,6 +1211,19 @@ it.each([
 	expect(noticeMessages).toEqual([notice])
 	if (createsFile) expect(JSON.parse(disk.get(path) ?? 'null')).toEqual(DEFAULT_ATTACHMENT_TYPE_CONFIG)
 	else expect(disk.get(path)).toBe(scenario === 'invalid' ? '{invalid' : undefined)
+})
+
+it('skips a cached embed that is no longer in the note text when a batch starts', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: 'The embed was removed outside Obsidian.', mode: 'preview' })
+	const { app, files: [file] } = harness
+	const original = '![[assets/old.png]]'
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({ embeds: [{ link: 'assets/old.png', original, position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: original.length, offset: original.length } } }] })
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+
+	expect(file.path).toBe('assets/old.png')
 })
 
 it('retargets an existing figure for a completed batch rename when unloaded before the next file', async () => {
