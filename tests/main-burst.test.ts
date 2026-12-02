@@ -495,10 +495,10 @@ it.each([
 	}
 })
 
-it('leaves an unlinked attachment alone and drops a pending attachment when its note closes', async () => {
+it('leaves an unlinked attachment alone and drops a pending attachment when every note open at its creation closes', async () => {
 	const paths = ['assets/unlinked.png', 'assets/closed.png']
 	const harness = createBurstProductionHarness({ filePaths: paths, content: '' })
-	const { editor, editorSession, files, plugin, sourceFile } = harness
+	const { app, editor, files, plugin } = harness
 	const events = await registerDownloadEvents(harness)
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'Note', isMeaningful: true })
 	plugin.settings.autoRename = true
@@ -509,9 +509,10 @@ it('leaves an unlinked attachment alone and drops a pending attachment when its 
 	await new Promise<void>(resolve => setImmediate(resolve))
 	expect(files.map(file => file.path)).toEqual(paths)
 
-	editorSession.view.file = null
+	const openLeaves = app.workspace.getLeavesOfType
+	Object.assign(app.workspace, { getLeavesOfType: () => [] })
 	events.layoutChange()
-	editorSession.view.file = sourceFile
+	Object.assign(app.workspace, { getLeavesOfType: openLeaves })
 	const local = `![](${paths[1]})`
 	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: local }] })
 	events.index(local)
@@ -520,6 +521,24 @@ it('leaves an unlinked attachment alone and drops a pending attachment when its 
 	expect(files.map(file => file.path)).toEqual(paths)
 	expect(editor.getValue()).toBe(local)
 	expect(noticeMessages).toEqual([])
+})
+
+it('keeps a pending download when another note focused at its creation closes', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/download.png'], content: '' })
+	const { app, editor, editorSession, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+
+	events.focusOtherNote()
+	events.create(file)
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view: editorSession.view }] })
+	events.layoutChange()
+	const local = '![](assets/download.png)'
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: local }] })
+	events.index(local)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
 })
 
 it('opens the rename dialog for an encoded paste before indexing', async () => {

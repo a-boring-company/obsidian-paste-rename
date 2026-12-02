@@ -91,7 +91,7 @@ interface RenameRequest {
 	autoRename: boolean
 }
 
-type PendingRenameRequest = Omit<RenameRequest, 'sourceFile'> & { dropWithNote: TFile }
+type PendingRenameRequest = Omit<RenameRequest, 'sourceFile'> & { openNotesAtCreate: TFile[] }
 
 interface RenameTask extends RenameRequest {
 	id: string
@@ -167,13 +167,13 @@ export default class PasteRenamePlugin extends Plugin {
 				if (isMarkdownFile(file))
 					return
 				if (!this.isEligibleCreate(file)) return
-				const dropWithNote = this.getActiveFile()
-					?? this.app.workspace.getLeavesOfType('markdown')
-						.map(leaf => (leaf.view as MarkdownView).file)
-						.find(file => file)
-				if (!dropWithNote) return
-				this.pendingRenameRequests.push({ file, dropWithNote, autoRename: this.settings.autoRename })
-				queueMicrotask(() => this.wakePendingFiles(dropWithNote))
+				// Any open note may link the file, so it waits until all notes open now have closed.
+				const openNotesAtCreate = [...new Set(this.app.workspace.getLeavesOfType('markdown')
+					.map(leaf => (leaf.view as MarkdownView).file)
+					.filter((note): note is TFile => note !== null))]
+				if (!openNotesAtCreate.length) return
+				this.pendingRenameRequests.push({ file, openNotesAtCreate, autoRename: this.settings.autoRename })
+				queueMicrotask(() => openNotesAtCreate.forEach(note => this.wakePendingFiles(note)))
 			})
 		)
 
@@ -229,7 +229,8 @@ export default class PasteRenamePlugin extends Plugin {
 	dropClosedRequests() {
 		const isOpen = (file: TFile, sourceFile: TFile) =>
 			this.getOpenMarkdownView(sourceFile) && this.getExactVaultFile(file.path) === file
-		this.pendingRenameRequests = this.pendingRenameRequests.filter(({ file, dropWithNote }) => isOpen(file, dropWithNote))
+		this.pendingRenameRequests = this.pendingRenameRequests
+			.filter(({ file, openNotesAtCreate }) => openNotesAtCreate.some(note => isOpen(file, note)))
 		this.readyBursts = this.readyBursts
 			.map(burst => burst.filter(({ file, sourceFile }) => isOpen(file, sourceFile)))
 			.filter(burst => burst.length)
