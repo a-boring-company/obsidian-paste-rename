@@ -246,9 +246,7 @@ export class ImageBatchRenameModal extends Modal {
 				if (!m1) continue
 
 				namePatternRegex.lastIndex = 0
-				const renamedStem = state.nameReplace
-					? normalizeFilenameStem(stem.replace(namePatternRegex, state.nameReplace))
-					: stem
+				const renamedStem = normalizeFilenameStem(state.nameReplace ? stem.replace(namePatternRegex, state.nameReplace) : stem)
 				const extension = await this.renameExtension(file)
 				if (!isCurrentBatchScan(this.scanState, token) || !isCurrentBatchScanInput(state, this.state)) return
 				renameTasks.push({ file, stem: renamedStem, extension })

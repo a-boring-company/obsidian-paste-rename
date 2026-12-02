@@ -484,6 +484,40 @@ it.each([
 	expect(diskContent()).toBe([excluded, figure].join('\n\n'))
 })
 
+it('preserves an unfinished wiki embed and intervening prose when converting after cancel', async () => {
+	const filePath = 'assets/photo.png'
+	const prefix = '![[assets/photo.png|unfinished caption\n\nKeep this paragraph.\n\n'
+	const content = prefix + '![[assets/photo.png]]'
+	const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({ filePaths: [filePath], content })
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
+	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
+
+	await plugin.processRenameBurst([{ ...request(file, sourceFile), autoRename: false }], 0)
+
+	expect(diskContent()).toBe(prefix + renderFigure({ src: filePath, stem: 'photo', width: 80 }))
+})
+
+it('finishes a pending rename when one of two source panes closes during the binary read', async () => {
+	const oldPath = 'assets/photo.png'
+	const { app, diskContent, editorSession, files: [file], plugin, sourceFile } = createBurstProductionHarness({
+		filePaths: [oldPath], content: `![[${oldPath}]]`, imageOutput: 'markdown',
+	})
+	const otherView = { ...editorSession.view }
+	let panes = [{ view: editorSession.view }, { view: otherView }]
+	Object.assign(app.workspace, { getLeavesOfType: () => panes })
+	vi.spyOn(app.vault, 'readBinary').mockImplementation(async () => {
+		panes = [{ view: otherView }]
+		return new ArrayBuffer(0)
+	})
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
+	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'rename', name: 'renamed', applyToRemaining: false })
+
+	await plugin.processRenameBurst([{ ...request(file, sourceFile), autoRename: false }], 0)
+
+	expect(file.path).toBe('assets/renamed.png')
+	expect(diskContent()).toBe('![[assets/renamed.png]]')
+})
+
 it('converts an escaped destination after cancelling rename with non-Markdown focus', async () => {
 	const filePath = 'assets/photo(1).png'
 	const harness = createBurstProductionHarness({ filePaths: [filePath], content: '' })
@@ -545,8 +579,11 @@ it('repairs a mismatched extension in the instant batch command', async () => {
 	expect(diskContent()).toBe('![[assets/Note.webp]]')
 })
 
-it('previews and applies the corrected extension in the embedded batch dialog', async () => {
-	const oldPath = 'assets/old.png'
+it.each([
+	['', 'My_Photo'],
+	['New Photo', 'New_Photo'],
+])('previews and applies the corrected extension with Name replace %j', async (replacement, stem) => {
+	const oldPath = 'assets/My Photo.png'
 	const content = `![[${oldPath}]]`
 	const { app, diskContent, files: [file], plugin } = createBurstProductionHarness({ filePaths: [oldPath], content, manualBatch: true })
 	vi.spyOn(app.vault, 'readBinary').mockResolvedValue(Uint8Array.from('RIFF\x00\x00\x00\x00WEBP', character => character.charCodeAt(0)).buffer)
@@ -560,15 +597,16 @@ it('previews and applies the corrected extension in the embedded batch dialog', 
 			return table
 		},
 	}
-	modal.invalidateBatchInput('namePattern', '^old$')
-	modal.invalidateBatchInput('nameReplace', 'Note')
+	modal.invalidateBatchInput('namePattern', '^My Photo$')
+	modal.invalidateBatchInput('nameReplace', replacement)
 	await modal.matchImageNames(table as unknown as HTMLElement)
-	expect(rendered).toContain('assets/Note.webp')
+	expect(rendered).toContain(`${stem}.webp`)
+	expect(rendered).toContain(`assets/${stem}.webp`)
 
 	await modal.renameAll()
 
-	expect(file.path).toBe('assets/Note.webp')
-	expect(diskContent()).toBe('![[assets/Note.webp]]')
+	expect(file.path).toBe(`assets/${stem}.webp`)
+	expect(diskContent()).toBe(`![[assets/${stem}.webp]]`)
 })
 
 beforeEach(() => { noticeMessages.length = 0 })

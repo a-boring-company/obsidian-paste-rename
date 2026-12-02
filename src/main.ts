@@ -17,7 +17,7 @@ import { ImageBatchRenameModal } from './batch';
 import { BatchEditorSession, advanceBatchEditorBaseline, BatchMetadataLedger, batchCommitEditorState, batchDiskContentAllowed, expectedBatchNativeContent, fullDocumentChange, hasBatchEditorOwnership, prepareExactSourceSnapshot, replaceBatchAttachmentContent, rollbackBatchSourceWrite } from './batch-content';
 import { relativeAttachmentPath, renameInPlace } from './attachment-path';
 import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context';
-import { batchNativeLinkSyncDecision, replaceCachedAttachmentReferences } from './attachment-reference';
+import { batchNativeLinkSyncDecision, replaceAttachmentReferenceWithFigure } from './attachment-reference';
 import { CachedAttachmentGroup, CachedEmbedOccurrence, attachmentTargetDiscovered, cacheEmbedOccurrences, cacheReferenceOccurrences, deriveRetargetDestinations, groupCachedAttachments, mapCachedOccurrencesByTargetPath, retargetCachedOccurrences } from './batch-occurrences';
 import { AttachmentTypeUserSource, chooseAttachmentTypeConfig } from './attachment-type-files';
 import { applyAttachmentTypeSnapshot, commitAttachmentTypeSnapshot, createAttachmentTypePersistence, reconcileAttachmentTypeFailure } from './attachment-type-state';
@@ -312,9 +312,9 @@ export default class PasteRenamePlugin extends Plugin {
 	async processRenameBurst(requests: RenameRequest[], generation: number) {
 		const sourceFile = requests[0].sourceFile
 		const view = this.getOpenMarkdownView(sourceFile)
-		const current = () => this.isCurrent(generation) && this.getOpenMarkdownView(sourceFile) === view
-		if (!view || !current()) return
+		if (!view || !this.isCurrent(generation)) return
 		await view.save()
+		const current = () => this.isCurrent(generation) && Boolean(this.getOpenMarkdownView(sourceFile))
 		const tasks: RenameTask[] = []
 		for (const request of requests) {
 			if (!current()) return
@@ -369,7 +369,7 @@ export default class PasteRenamePlugin extends Plugin {
 					const file = resolve(reference.link)
 					if (!file || !completed.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-					result = replaceCachedAttachmentReferences({ content: result, replacement: figure, asFigure: true }, [reference])?.text ?? result
+					result = replaceAttachmentReferenceWithFigure(result, reference, figure)
 				}
 				return result
 			})

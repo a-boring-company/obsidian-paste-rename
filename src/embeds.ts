@@ -141,6 +141,7 @@ function parseReferenceAt(value: string, start: number): ReferencePath | null {
 		const close = value.indexOf(']]', open + 2)
 		if (close < 0) return null
 		const rawPath = value.slice(open + 2, close)
+		if (/[\r\n]/.test(rawPath)) return null
 		const separator = rawPath.indexOf('|')
 		const path = (separator < 0 ? rawPath : rawPath.slice(0, separator)).trim()
 		if (!path) return null
