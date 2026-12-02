@@ -36,7 +36,6 @@ import { findReferenceOccurrences, logicalPath } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
-import { advanceMarkdownFence, MarkdownFenceState } from './markdown-fence';
 import { applyBatchChoice, createBatchChoiceState } from './batch-state';
 import { extractGeneratedFigurePaths } from './figure-document';
 import { retryBounded } from './retry';
@@ -127,7 +126,6 @@ export default class PasteRenamePlugin extends Plugin {
 	modals: Modal[] = []
 	excludeExtensionRegex: RegExp
 	pendingRenameRequests: PendingRenameRequest[] = []
-	private recentlyActiveNotes = new Set<TFile>()
 	readyBursts: RenameRequest[][] = []
 	processingBurst = false
 	cancellation = createBurstCancellation()
@@ -144,19 +142,8 @@ export default class PasteRenamePlugin extends Plugin {
 		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
 			if (info.file) this.wakePendingFiles(info.file)
 		}))
-		const rememberActiveNote = () => {
-			const file = this.getActiveFile()
-			if (!file) return
-			this.recentlyActiveNotes.delete(file)
-			this.recentlyActiveNotes.add(file)
-		}
-		rememberActiveNote()
-		this.registerEvent(this.app.workspace.on('active-leaf-change', rememberActiveNote))
 		this.registerEvent(this.app.workspace.on('layout-change', () => this.dropClosedRequests()))
-		this.registerEvent(this.app.workspace.on('file-open', () => {
-			rememberActiveNote()
-			this.dropClosedRequests()
-		}))
+		this.registerEvent(this.app.workspace.on('file-open', () => this.dropClosedRequests()))
 		this.registerEvent(this.app.vault.on('modify', file => this.metadataLedger.invalidate(file.path)))
 		this.registerEvent(this.app.vault.on('delete', file => this.metadataLedger.invalidate(file.path)))
 		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.metadataLedger.invalidateRename(oldPath, file.path)))
@@ -180,7 +167,9 @@ export default class PasteRenamePlugin extends Plugin {
 					return
 				if (!this.isEligibleCreate(file)) return
 				const dropWithNote = this.getActiveFile()
-					?? [...this.recentlyActiveNotes].reverse().find(note => this.getOpenMarkdownView(note))
+					?? this.app.workspace.getLeavesOfType('markdown')
+						.map(leaf => (leaf.view as MarkdownView).file)
+						.find(file => file)
 				if (!dropWithNote) return
 				this.pendingRenameRequests.push({ file, dropWithNote, autoRename: this.settings.autoRename })
 				queueMicrotask(() => this.wakePendingFiles(dropWithNote))
@@ -236,9 +225,6 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	dropClosedRequests() {
-		for (const note of this.recentlyActiveNotes) {
-			if (!this.getOpenMarkdownView(note)) this.recentlyActiveNotes.delete(note)
-		}
 		const isOpen = (file: TFile, sourceFile: TFile) =>
 			this.getOpenMarkdownView(sourceFile) && this.getExactVaultFile(file.path) === file
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(({ file, dropWithNote }) => isOpen(file, dropWithNote))
@@ -249,38 +235,35 @@ export default class PasteRenamePlugin extends Plugin {
 
 	createReferences(content: string, cache: CachedMetadata | null): CachedEmbedOccurrence[] {
 		if (cache) return cacheReferenceOccurrences(content, [...(cache.embeds ?? []), ...(cache.links ?? [])])
-		// Keep block boundaries and offsets while finding inline code spans.
-		const mask = (value: string) => value.replace(/[^\r\n]/g, ' ')
-		const maskInline = (value: string) => value.replace(
-			/<!--[\s\S]*?(?:-->|$)|(?<!`)(`+)(?!`)(?:(?!\r?\n[ \t]*(?:\r?\n|<!--))[\s\S])*?(?<!`)\1(?!`)|\\[\\!`[]/g,
-			mask,
-		)
+		const references = findReferenceOccurrences(content)
+		const occurrences: CachedEmbedOccurrence[] = []
 		let context = emptyMarkdownDocumentContext()
-		let proseStart = 0
-		let prose = ''
+		let index = 0
 		for (const line of content.matchAll(/[^\n]*(?:\n|$)/g)) {
+			if (index === references.length) break
 			const next = advanceMarkdownDocumentContext(context, line[0].replace(/\r?\n$/, ''))
-			if (context.fence || next.fence || context.frontmatter || next.frontmatter) {
-				prose += maskInline(content.slice(proseStart, line.index)) + mask(line[0])
-				proseStart = line.index + line[0].length
+			const excluded = context.fence || next.fence || context.frontmatter || next.frontmatter
+			const lineEnd = line.index + line[0].length
+			let inComment = context.comment
+			const tokens = line[0].matchAll(/<!--|-->/g)
+			let token = tokens.next().value
+			for (; index < references.length && references[index].start < lineEnd; index++) {
+				if (excluded) continue
+				const reference = references[index]
+				while (token && line.index + token.index < reference.start) {
+					inComment = token[0] === '<!--'
+					token = tokens.next().value
+				}
+				if (inComment) continue
+				occurrences.push({
+					...reference,
+					link: reference.kind === 'markdown' ? logicalPath(reference.path) : reference.path,
+					original: content.slice(reference.start, reference.end),
+				})
 			}
 			context = next
 		}
-		prose += maskInline(content.slice(proseStart))
-		// A comment opener inside a code span can hide later fence markers from the raw scan.
-		let fence: MarkdownFenceState | null = null
-		prose = prose.replace(/[^\n]+/g, (line: string, start: number) => {
-			const wasFenced = fence !== null
-			if (!wasFenced && !advanceMarkdownFence(null, line)) return line
-			fence = advanceMarkdownFence(fence, content.slice(start, start + line.length))
-			return wasFenced || fence ? mask(line) : line
-		})
-		return findReferenceOccurrences(prose)
-			.map(reference => ({
-				...reference,
-				link: reference.kind === 'markdown' ? logicalPath(reference.path) : reference.path,
-				original: content.slice(reference.start, reference.end),
-			}))
+		return occurrences
 	}
 
 	wakePendingFiles(sourceFile: TFile, indexedText?: string, cache?: CachedMetadata) {
@@ -904,7 +887,6 @@ export default class PasteRenamePlugin extends Plugin {
 		this.metadataLedger.clear()
 		this.readyBursts = []
 		this.pendingRenameRequests = []
-		this.recentlyActiveNotes.clear()
 		const modals = this.modals.slice()
 		this.modals = []
 		for (const modal of modals) modal.close()

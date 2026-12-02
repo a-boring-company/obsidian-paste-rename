@@ -289,10 +289,10 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	}
 }
 
-async function registerDownloadEvents(harness: ReturnType<typeof createBurstProductionHarness>) {
+async function registerDownloadEvents(harness: ReturnType<typeof createBurstProductionHarness>, markdownFocused = true) {
 	const { app, plugin, editorSession, sourceFile } = harness
 	const otherView = createBurstProductionHarness({ sourcePath: 'notes/other.md', filePaths: [], content: '' }).editorSession.view
-	let activeView: typeof editorSession.view | null = editorSession.view
+	let activeView: typeof editorSession.view | null = markdownFocused ? editorSession.view : null
 	const events = new Map<string, (...args: never[]) => void>()
 	const on = (name: string, callback: (...args: never[]) => void) => { events.set(name, callback) }
 	Object.assign(app.vault, { on })
@@ -314,11 +314,9 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 	return {
 		focusOtherNote: () => {
 			activeView = otherView
-			events.get('active-leaf-change')?.()
 		},
 		focusNonMarkdown: () => {
 			activeView = null
-			events.get('active-leaf-change')?.()
 		},
 		create: (file: TFile) => events.get('create')?.(file as never),
 		layoutChange: () => events.get('layout-change')?.(),
@@ -404,9 +402,6 @@ it('leaves an unlinked attachment alone and drops a pending attachment when its 
 	events.create(files[0])
 	events.focusNonMarkdown()
 	events.create(files[1])
-	const code = '`![](assets/unlinked.png) <!-- literal -->`'
-	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: code }] })
-	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
 	expect(files.map(file => file.path)).toEqual(paths)
 
@@ -414,7 +409,7 @@ it('leaves an unlinked attachment alone and drops a pending attachment when its 
 	events.layoutChange()
 	editorSession.view.file = sourceFile
 	const local = `![](${paths[1]})`
-	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: code.length }, text: local }] })
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: local }] })
 	events.index(local)
 	await new Promise<void>(resolve => setImmediate(resolve))
 
@@ -470,15 +465,14 @@ it('renames a live ordinary attachment link before indexing', async () => {
 })
 
 it.each([
-	['tilde fence', '~~~\n`\n![[assets/photo.png]]\n~~~'],
-	['frontmatter', '---\ntitle: "` ![[assets/photo.png]]"\n---'],
-	['multiline comment', '<!--\n`\n![[assets/photo.png]]\n-->'],
-	['single-line comment', '<!-- ` ![[assets/photo.png]] -->'],
-])('converts an embed after a lone backtick in %s', async (_context, excluded) => {
+	['tilde fence', '~~~\n![[assets/photo.png]]\n~~~'],
+	['frontmatter', '---\ntitle: "![[assets/photo.png]]"\n---'],
+	['multiline comment', '<!--\n![[assets/photo.png]]\n-->'],
+	['single-line comment', '<!-- ![[assets/photo.png]] -->'],
+])('converts an embed after %s', async (_context, excluded) => {
 	const filePath = 'assets/photo.png'
 	const embed = `![[${filePath}]]`
-	const code = '`' + embed + '`'
-	const content = [excluded, embed, code].join('\n\n')
+	const content = [excluded, embed].join('\n\n')
 	const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({ filePaths: [filePath], content })
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
 	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
@@ -487,49 +481,24 @@ it.each([
 	await plugin.processRenameBurst([request(file, sourceFile)], 0)
 
 	const figure = renderFigure({ src: filePath, stem: 'photo', width: plugin.settings.imageWidth })
-	expect(diskContent()).toBe([excluded, figure, code].join('\n\n'))
+	expect(diskContent()).toBe([excluded, figure].join('\n\n'))
 })
 
-it('discovers a live embed after an inline code example and ignores the intervening fence', async () => {
-	const filePath = 'assets/photo.png'
-	const initial = 'An example of `<!--` in prose.\n\n~~~\n![[assets/photo.png]]\n~~~\n\n'
-	const harness = createBurstProductionHarness({ filePaths: [filePath], content: initial, metadataSeedContent: '' })
+it('converts an escaped destination after cancelling rename with non-Markdown focus', async () => {
+	const filePath = 'assets/photo(1).png'
+	const harness = createBurstProductionHarness({ filePaths: [filePath], content: '' })
 	const { editor, files: [file], plugin } = harness
-	const events = await registerDownloadEvents(harness)
-	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
-	plugin.settings.autoRename = true
-
-	events.create(file)
-	await new Promise<void>(resolve => setImmediate(resolve))
-	expect(file.path).toBe(filePath)
-
-	const end = editor.offsetToPos(initial.length)
-	editor.transaction({ changes: [{ from: end, to: end, text: `![[${filePath}]]` }] })
-	events.editorChange()
-	await new Promise<void>(resolve => setImmediate(resolve))
-
-	expect(file.path).toBe('assets/renamed.png')
-})
-
-it.each([
-	['an escaped destination', 'photo(1).png', '', String.raw`![](assets/photo\(1\).png)`, ''],
-	['an escaped backtick before the embed', 'photo.png', 'A literal \\` character.\n', '![[assets/photo.png]]', '\n`actual code`'],
-])('converts a live embed after cancelling rename with %s', async (_case, name, before, embed, after) => {
-	const filePath = `assets/${name}`
-	const harness = createBurstProductionHarness({ filePaths: [filePath], content: before })
-	const { editor, files: [file], plugin } = harness
-	const events = await registerDownloadEvents(harness)
+	const events = await registerDownloadEvents(harness, false)
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
 	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
 
 	events.create(file)
-	const end = editor.offsetToPos(before.length)
-	editor.transaction({ changes: [{ from: end, to: end, text: embed + after }] })
+	const start = { line: 0, ch: 0 }
+	editor.transaction({ changes: [{ from: start, to: start, text: String.raw`![](assets/photo\(1\).png)` }] })
 	events.editorChange()
 	await new Promise<void>(resolve => setImmediate(resolve))
 
-	const figure = renderFigure({ src: filePath, stem: file.basename, width: 80 })
-	expect(harness.diskContent()).toBe(before + figure + (after ? '\n' + after : ''))
+	expect(harness.diskContent()).toBe(renderFigure({ src: filePath, stem: file.basename, width: 80 }))
 })
 
 it.each([
