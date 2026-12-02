@@ -617,6 +617,23 @@ it('converts an escaped destination after cancelling rename with non-Markdown fo
 	expect(harness.diskContent()).toBe(renderFigure({ src: filePath, stem: file.basename, width: 80 }))
 })
 
+it('keeps escaped reserved characters of a downloaded file name when resolving a live link', async () => {
+	const filePath = 'assets/https%3A%2F%2Fs3%2Fphoto.png'
+	const harness = createBurstProductionHarness({ filePaths: [filePath], content: '' })
+	const { editor, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness, false)
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'photo', isMeaningful: false })
+	vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
+
+	events.create(file)
+	const start = { line: 0, ch: 0 }
+	editor.transaction({ changes: [{ from: start, to: start, text: `![](${filePath})` }] })
+	events.editorChange()
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(harness.diskContent()).toBe(renderFigure({ src: filePath, stem: file.basename, width: 80 }))
+})
+
 it.each([
 	['png', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],
 	['jpeg', 'RIFF\x00\x00\x00\x00WEBP', 'webp'],

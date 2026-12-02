@@ -209,7 +209,8 @@ export function findReferenceOccurrences(value: string): ReferencePath[] {
 
 function decodePath(path: string): string {
 	try {
-		return decodeURIComponent(path)
+		// Match Obsidian's link index, which keeps escaped reserved characters such as %2F.
+		return decodeURI(path)
 	} catch {
 		return path
 	}
