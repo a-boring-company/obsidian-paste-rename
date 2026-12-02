@@ -16,7 +16,7 @@ import type { CachedMetadata } from 'obsidian'
 import { ImageBatchRenameModal } from './batch';
 import { BatchEditorSession, advanceBatchEditorBaseline, BatchMetadataLedger, batchCommitEditorState, batchDiskContentAllowed, expectedBatchNativeContent, fullDocumentChange, hasBatchEditorOwnership, prepareExactSourceSnapshot, replaceBatchAttachmentContent, rollbackBatchSourceWrite } from './batch-content';
 import { relativeAttachmentPath, renameInPlace } from './attachment-path';
-import { batchNativeLinkSyncDecision, isInsideExcludedContext } from './attachment-reference';
+import { batchNativeLinkSyncDecision, isInsideExcludedContext, replaceCachedAttachmentReferences } from './attachment-reference';
 import { CachedAttachmentGroup, CachedEmbedOccurrence, attachmentTargetDiscovered, cacheEmbedOccurrences, cacheReferenceOccurrences, deriveRetargetDestinations, groupCachedAttachments, mapCachedOccurrencesByTargetPath, retargetCachedOccurrences } from './batch-occurrences';
 import { AttachmentTypeUserSource, chooseAttachmentTypeConfig } from './attachment-type-files';
 import { applyAttachmentTypeSnapshot, commitAttachmentTypeSnapshot, createAttachmentTypePersistence, reconcileAttachmentTypeFailure } from './attachment-type-state';
@@ -31,7 +31,7 @@ import {
 } from './attachment-types';
 import { cancelBurst, createBurstCancellation, ExactBurstMutationStatus, isBurstCancelled, summarizeExactBurstOutcome } from './burst';
 import { isEligibleAttachmentCreate } from './create-eligibility';
-import { extractReferencePath, findReferenceOccurrences } from './embeds';
+import { findReferenceOccurrences } from './embeds';
 import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
@@ -227,7 +227,7 @@ export default class PasteRenamePlugin extends Plugin {
 
 	createReferences(content: string, cache: CachedMetadata | null): CachedEmbedOccurrence[] {
 		if (cache) return cacheReferenceOccurrences(content, [...(cache.embeds ?? []), ...(cache.links ?? [])])
-		// Mask inline code and escapes without moving the editor offsets.
+		// Mask inline code and escapes without moving reference offsets.
 		const prose = content.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|\\[\\![]/g,
 			match => match.replace(/[^\r\n]/g, ' '))
 		return findReferenceOccurrences(prose)
@@ -283,94 +283,72 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	async processRenameBurst(requests: RenameRequest[], generation: number) {
+		const sourceFile = requests[0].sourceFile
+		const view = this.getOpenMarkdownView(sourceFile)
+		const current = () => this.isCurrent(generation) && this.getOpenMarkdownView(sourceFile) === view
+		if (!view || !current()) return
+		await view.save()
 		const tasks: RenameTask[] = []
 		for (const request of requests) {
-			if (!this.isCurrent(generation) || !this.getOpenMarkdownView(request.sourceFile)) return
+			if (!current()) return
 			tasks.push({
 				...request,
-				...this.generateNewName(request.sourceFile),
+				...this.generateNewName(sourceFile),
 				extension: await this.renameExtension(request.file),
 				id: String(tasks.length),
 			})
 		}
 		let skipped = 0
 		let renamedButUnsynchronized = 0
+		const completed = new Set<TFile>()
+		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(link, sourceFile.path)
 		let state = createBatchChoiceState(tasks.map(task => ({ id: task.id, proposedName: task.stem })))
-		while (state.remaining.length && this.isCurrent(generation)) {
+		burst: while (state.remaining.length && current()) {
 			const task = tasks[Number(state.remaining[0].id)]
-			if (!this.getOpenMarkdownView(task.sourceFile)) return
 			const choice = task.autoRename && task.isMeaningful
 				? { action: 'rename' as const, applyToRemaining: false }
 				: await this.openRenameModal(task, state.remaining.length > 1, generation)
 			const selected = applyBatchChoice(state, choice.action, choice)
 			state = selected.state
 			for (const decision of selected.decisions) {
-				if (!this.isCurrent(generation)) return
-				const selectedTask = tasks[Number(decision.id)]
-				if (!this.getOpenMarkdownView(selectedTask.sourceFile)) return
-				const result = await this.applyCreateRename(selectedTask, decision.action === 'rename' ? decision.name : null, generation, tasks.length === 1)
-				if (result === 'not-applied') skipped++
-				else if (result === 'renamed-but-unsynchronized') renamedButUnsynchronized++
+				if (!current()) break burst
+				const { file, extension } = tasks[Number(decision.id)]
+				const oldPath = file.path
+				const text = await this.app.vault.read(sourceFile)
+				if (!current()) break burst
+				if (this.getExactVaultFile(oldPath) !== file) {
+					skipped++
+					continue
+				}
+				const references = this.createReferences(text, this.metadataLedger.exact(sourceFile.path, text))
+				if (!references.some(reference => resolve(reference.link) === file)) continue
+				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, extension, false, current)) {
+					if (file.path === oldPath) skipped++
+					else renamedButUnsynchronized++
+					continue
+				}
+				completed.add(file)
+				if (tasks.length === 1 && current() && !this.settings.disableRenameNotice && file.path !== oldPath) {
+					new Notice(`Renamed ${path.basename(oldPath)} to ${file.name}`)
+				}
 			}
+		}
+		if (this.isCurrent(generation) && this.settings.imageOutput === 'html' && completed.size) {
+			await this.app.vault.process(sourceFile, text => {
+				if (!this.isCurrent(generation)) return text
+				let result = text
+				for (const reference of this.createReferences(text, null).reverse()) {
+					if (!reference.original.startsWith('!')) continue
+					const file = resolve(reference.link)
+					if (!file || !completed.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
+					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
+					result = replaceCachedAttachmentReferences({ content: result, replacement: figure, asFigure: true }, [reference])?.text ?? result
+				}
+				return result
+			})
 		}
 		const notice = summarizeExactBurstOutcome(skipped, renamedButUnsynchronized)
 		if (notice && this.isCurrent(generation)) new Notice(notice)
-	}
-
-	async applyCreateRename(task: RenameTask, stem: string | null, generation: number, notify: boolean): Promise<ExactBurstMutationStatus> {
-		const { file, sourceFile, extension } = task
-		const view = this.getOpenMarkdownView(sourceFile)
-		if (!view || this.getExactVaultFile(file.path) !== file) return 'not-applied'
-		const editor = view.editor
-		const content = editor.getValue()
-		const cache = this.metadataLedger.exact(sourceFile.path, content)
-		const occurrences = this.createReferences(content, cache).filter(reference =>
-			this.app.metadataCache.getFirstLinkpathDest(reference.link, sourceFile.path)?.path === file.path)
-		if (!occurrences.length) return 'success'
-		const oldPath = file.path
-		const oldStem = file.basename
-		const current = () => this.isCurrent(generation) && view.file === sourceFile && view.editor === editor
-			&& this.getOpenMarkdownView(sourceFile) === view
-		if (stem !== null && !await this.renameFile(file, stem, extension, false,
-			() => current() && editor.getValue() === content)) {
-			return file.path === oldPath ? 'not-applied' : 'renamed-but-unsynchronized'
-		}
-		const failure = file.path === oldPath ? 'not-applied' : 'renamed-but-unsynchronized'
-		if (!current()) return failure
-		const retargeted = file.path === oldPath ? occurrences : this.retargetReferences(file, sourceFile, occurrences)
-		const nativeContent = expectedBatchNativeContent(content, occurrences, retargeted)
-		const live = editor.getValue()
-		if (live !== content && live !== nativeContent) return failure
-		const figure = this.settings.imageOutput === 'html' && isImageExtension(file.extension, this.attachmentTypes)
-			&& occurrences.some(occurrence => extractReferencePath(occurrence.original)?.image)
-			? renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-			: undefined
-		const next = replaceBatchAttachmentContent(content, oldPath, file.path, oldStem, file.basename, occurrences, retargeted, figure)
-		if (next === null) return failure
-		try {
-			if (next !== live) {
-				let start = 0
-				let oldEnd = live.length
-				let newEnd = next.length
-				while (start < oldEnd && start < newEnd && live[start] === next[start]) start++
-				while (oldEnd > start && newEnd > start && live[oldEnd - 1] === next[newEnd - 1]) {
-					oldEnd--
-					newEnd--
-				}
-				editor.transaction({ changes: [{
-					from: editor.offsetToPos(start),
-					to: editor.offsetToPos(oldEnd),
-					text: next.slice(start, newEnd),
-				}] })
-			}
-		} catch (error) {
-			console.error('Could not update attachment references', error)
-			return failure
-		}
-		if (notify && stem !== null && !this.settings.disableRenameNotice && file.path !== oldPath) {
-			new Notice(`Renamed ${path.basename(oldPath)} to ${file.name}`)
-		}
-		return 'success'
 	}
 
 	async renameExtension(file: TFile): Promise<string> {

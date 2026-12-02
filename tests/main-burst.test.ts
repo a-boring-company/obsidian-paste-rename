@@ -115,7 +115,7 @@ function createLiveHarness(options: LiveHarnessOptions) {
 			editorContent = `${editorContent.slice(0, start)}${change.text}${editorContent.slice(end)}`
 		},
 	} as unknown as Editor
-	const view = { file: sourceFile, editor, data: content } as MarkdownView
+	const view = { file: sourceFile, editor, data: content, save: async () => { diskContent = editorContent } } as MarkdownView
 	const filesByPath = new Map([[sourceFile.path, sourceFile], [file.path, file]])
 	const resolveMetadata = options.metadataResolve ?? ((link: string, availableFiles: Map<string, TFile>) => availableFiles.get(link) ?? null)
 	const app = {
@@ -139,6 +139,7 @@ function createLiveHarness(options: LiveHarnessOptions) {
 			read: vi.fn(async () => diskContent),
 			process: vi.fn(async (_target: TFile, transform: (value: string) => string) => {
 				diskContent = transform(diskContent)
+				editorContent = diskContent
 				return diskContent
 			}),
 		},
@@ -164,6 +165,8 @@ interface BurstProductionHarnessOptions {
 	linkForPath?: (path: string) => string
 	recordMetadataOnProcess?: boolean
 	metadataSeedContent?: string
+	manualBatch?: boolean
+	deferModify?: boolean
 }
 
 function cachedMetadataFor(value: string) {
@@ -221,11 +224,25 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		},
 	} as unknown as Editor
 	const baselineContent = options.baselineContent ?? editorInitialContent
-	const view = { file: sourceFile, editor, data: baselineContent } as MarkdownView
+	const view = { file: sourceFile, editor, data: baselineContent, save: async () => { diskContent = editorContent } } as MarkdownView
+	const modify = () => {
+		if (recordMetadataOnProcess) recordMetadata(diskContent)
+		if (options.manualBatch) return
+		const refreshEditor = () => { editorContent = diskContent }
+		if (options.deferModify) setTimeout(refreshEditor, 7)
+		else refreshEditor()
+	}
 	const renameFile = vi.fn(async (target: TFile, newPath: string) => {
+		const references = options.manualBatch ? [] : findReferenceOccurrences(diskContent)
+			.filter(reference => metadataResolve(reference.path) === target)
 		filesByPath.delete(target.path)
 		;(target as unknown as MockTFile).setPath(newPath)
 		filesByPath.set(target.path, target)
+		if (!references.length) return
+		for (const { destinationStart, destinationEnd } of references.reverse()) {
+			diskContent = diskContent.slice(0, destinationStart) + linkForPath(newPath) + diskContent.slice(destinationEnd)
+		}
+		modify()
 	})
 	const app = {
 		fileManager: {
@@ -244,7 +261,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 			read: vi.fn(async () => diskContent),
 			process: vi.fn(async (_target: TFile, transform: (value: string) => string) => {
 				diskContent = transform(diskContent)
-				if (recordMetadataOnProcess) recordMetadata(diskContent)
+				modify()
 				return diskContent
 			}),
 		},
@@ -301,16 +318,19 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 	}
 }
 
-it.each(['during download', 'after rewrite'])('renames all eight downloads when confirmation is %s', async timing => {
+it.each(['during download', 'after rewrite', 'automatic'])('renames and converts all eight downloads with %s rename decisions', async timing => {
 	vi.useFakeTimers()
 	vi.stubGlobal('window', globalThis)
 	try {
 		const paths = Array.from({ length: 8 }, (_, i) => `assets/download-${i}.png`)
-		const remote = paths.map(path => `![](https://example.invalid/${path})`).join('\n')
-		const local = paths.map(path => `![](${path})`).join('\n')
-		const harness = createBurstProductionHarness({ filePaths: paths, content: remote })
+		const note = (embeds: string[]) => embeds.map((embed, i) => `Paragraph ${i + 1}.\n\n${embed}`).join('\n\n') + '\n\nClosing paragraph.\n'
+		const remote = note(paths.map(path => `![](https://example.invalid/${path})`))
+		const local = note(paths.map(path => `![](${path})`))
+		const harness = createBurstProductionHarness({ filePaths: paths, content: remote, deferModify: true })
 		const { app, editor, files, plugin, sourceFile } = harness
 		const events = await registerDownloadEvents(harness)
+		plugin.settings.autoRename = timing === 'automatic'
+		vi.spyOn(app.vault, 'readBinary').mockResolvedValue(new TextEncoder().encode('RIFF\0\0\0\0WEBP').buffer)
 		vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'source', isMeaningful: true })
 		vi.mocked(app.vault.adapter.list).mockImplementation(async () => ({ files: files.map(file => file.path), folders: [] }))
 		let confirm: () => void
@@ -330,18 +350,20 @@ it.each(['during download', 'after rewrite'])('renames all eight downloads when 
 			elapsed = at
 		}
 		await vi.advanceTimersByTimeAsync(18)
-		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 7, ch: remote.split('\n')[7].length }, text: local }] })
+		editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: editor.offsetToPos(remote.length), text: local }] })
 		await app.vault.process(sourceFile, () => local)
 		events.index(local)
 		await vi.advanceTimersByTimeAsync(0)
 		confirm()
 		await vi.runAllTimersAsync()
-		const renamed = ['assets/source.png', ...paths.slice(1).map((_, i) => `assets/source-${i + 1}.png`)]
+		const renamed = paths.map((_, i) => `assets/source${i ? `-${i}` : ''}.webp`)
 		expect(files.map(file => file.path)).toEqual(renamed)
-		expect(editor.getValue()).toBe(renamed.map((path, i) =>
+		const expected = note(renamed.map((path, i) =>
 			renderFigure({ src: path, stem: i ? `source-${i}` : 'source', width: 80 }),
-		).join('\n\n'))
-		expect(dialogText).toHaveLength(8)
+		))
+		expect(harness.diskContent()).toBe(expected)
+		expect(editor.getValue()).toBe(expected)
+		expect(dialogText).toHaveLength(timing === 'automatic' ? 0 : 8)
 		expect(dialogText.every(text => !text.includes('https://'))).toBe(true)
 		expect(noticeMessages).toEqual([])
 	} finally {
@@ -404,14 +426,16 @@ it.each([
 	await new Promise<void>(resolve => setImmediate(resolve))
 
 	expect(file.path).toBe(expectedPath)
-	expect(editor.getValue()).toBe(renderFigure({ src: expectedPath, stem: 'Note-1', width: 80 }))
+	const expected = renderFigure({ src: expectedPath, stem: 'Note-1', width: 80 })
+	expect(harness.diskContent()).toBe(expected)
+	expect(editor.getValue()).toBe(expected)
 	expect(noticeMessages).toEqual([])
 })
 
 it('repairs a mismatched extension in the instant batch command', async () => {
 	const oldPath = 'assets/old.jpeg'
 	const content = `![[${oldPath}]]`
-	const { app, diskContent, files: [file], plugin } = createBurstProductionHarness({ filePaths: [oldPath], content })
+	const { app, diskContent, files: [file], plugin } = createBurstProductionHarness({ filePaths: [oldPath], content, manualBatch: true })
 	vi.spyOn(app.vault, 'readBinary').mockResolvedValue(Uint8Array.from('RIFF\x00\x00\x00\x00WEBP', character => character.charCodeAt(0)).buffer)
 	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'Note', isMeaningful: true })
 
@@ -424,7 +448,7 @@ it('repairs a mismatched extension in the instant batch command', async () => {
 it('previews and applies the corrected extension in the embedded batch dialog', async () => {
 	const oldPath = 'assets/old.png'
 	const content = `![[${oldPath}]]`
-	const { app, diskContent, files: [file], plugin } = createBurstProductionHarness({ filePaths: [oldPath], content })
+	const { app, diskContent, files: [file], plugin } = createBurstProductionHarness({ filePaths: [oldPath], content, manualBatch: true })
 	vi.spyOn(app.vault, 'readBinary').mockResolvedValue(Uint8Array.from('RIFF\x00\x00\x00\x00WEBP', character => character.charCodeAt(0)).buffer)
 	plugin.openBatchRenameModal()
 	const modal = plugin.modals[0] as ImageBatchRenameModal
@@ -461,6 +485,7 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 			diskContent: originalDisk,
 			baselineContent: originalDisk,
 			metadataSeedContent: originalDisk,
+			manualBatch: true,
 		})
 		const exact = plugin.metadataLedger.exact.bind(plugin.metadataLedger)
 		let changed = false
@@ -490,6 +515,7 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 			diskContent: originalDisk,
 			baselineContent: originalDisk,
 			metadataSeedContent: originalDisk,
+			manualBatch: true,
 			recordMetadataOnProcess: false,
 		})
 		const vault = app.vault as unknown as { process: (file: TFile, transform: (value: string) => string) => Promise<string> }
@@ -518,39 +544,27 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 		['shortest Wikilink', 'notes/topic.md', '![[image.png]]'],
 		['relative Markdown with encoded spaces', 'notes/deep/topic.md', '![image](../../assets/photo%20space.png)'],
 		['absolute Wikilink', 'notes/topic.md', '![[/assets/image.png]]'],
-	] as const)('keeps the exact generated %s destination when cancelling a container reference', async (_label, sourcePath, generatedLink) => {
+	] as const)('converts a cancelled %s embed only at the top level', async (_label, sourcePath, generatedLink) => {
 		const filePath = generatedLink.includes('photo') ? 'assets/photo space.png' : 'assets/image.png'
-		const content = `- ${generatedLink}`
-		const generatedDestination = generatedLink.includes('photo') ? '../../assets/photo%20space.png' : generatedLink.slice(3, -2)
-		const { editor, files, plugin, sourceFile } = createBurstProductionHarness({
+		const destination = findReferenceOccurrences(generatedLink)[0].path
+		const excluded = [
+			`- ${generatedLink}`, `> ${generatedLink}`, '',
+			`    ${generatedLink}`, '', '```md', generatedLink, '```', '',
+		].join('\n')
+		const { diskContent, files: [file], plugin, sourceFile } = createBurstProductionHarness({
 			sourcePath,
-			filePaths: [filePath, 'assets/second.png'],
-			content: `${content}\n![[assets/second.png]]`,
-			imageOutput: 'html',
-			linkForPath: path => path === filePath ? generatedDestination : path,
+			filePaths: [filePath],
+			content: `${excluded}\n${generatedLink}`,
+			linkForPath: () => destination,
 		})
 		vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'rename', isMeaningful: false })
-		const fullContent = `${content}\n![[assets/second.png]]`
-		const firstReference = {
-			link: generatedDestination, original: generatedLink,
-			position: {
-				start: { line: 0, col: 2, offset: 2 },
-				end: { line: 0, col: 2 + generatedLink.length, offset: 2 + generatedLink.length },
-			},
-		}
-		const secondReference = {
-			link: 'assets/second.png', original: '![[assets/second.png]]',
-			position: { start: { line: 1, col: 0, offset: fullContent.indexOf('![[assets/second.png]]') }, end: { line: 1, col: 22, offset: fullContent.length } },
-		}
-		plugin.metadataLedger.record(sourceFile.path, fullContent, {
-			...(generatedLink.startsWith('![[') ? { embeds: [firstReference, secondReference] } : { embeds: [secondReference], links: [firstReference] }),
-		} as never)
-		vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: true })
+		vi.spyOn(plugin, 'openRenameModal').mockResolvedValue({ action: 'cancel', applyToRemaining: false })
 
-		await plugin.processRenameBurst(files.map(file => ({ ...request(file, sourceFile), autoRename: false })), 0)
+		await plugin.processRenameBurst([{ ...request(file, sourceFile), autoRename: false }], 0)
 
-		expect(editor.getValue()).toContain(content)
-		expect(editor.getValue().match(/<figure style="text-align: center;">/g)).toHaveLength(1)
+		expect(file.path).toBe(filePath)
+		const figure = renderFigure({ src: filePath, stem: file.basename, width: plugin.settings.imageWidth })
+		expect(diskContent()).toBe(`${excluded}\n${figure}`)
 	})
 
 	it.each([
@@ -676,7 +690,7 @@ describe('PasteRenamePlugin burst notification boundaries', () => {
 		const oldPath = 'assets/old.png'
 		const content = `![[${oldPath}]]`
 		const { app, diskContent, editor, editorSession, files: [file], plugin, sourceFile } = createBurstProductionHarness({
-			filePaths: [oldPath], content, imageOutput: 'html',
+			filePaths: [oldPath], content, imageOutput: 'html', manualBatch: true,
 		})
 		const vault = app.vault as unknown as { process: (file: TFile, transform: (value: string) => string) => Promise<string> }
 		const originalProcess = vi.mocked(vault.process).getMockImplementation()!
