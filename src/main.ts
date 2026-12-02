@@ -63,8 +63,6 @@ interface RenameRequest {
 
 type PendingRenameRequest = RenameRequest & { openNotesAtCreate: TFile[] }
 
-type RenameBurst = { sourceFile: TFile; requests: PendingRenameRequest[] }
-
 interface RenameTask extends RenameRequest {
 	id: string
 	stem: string
@@ -78,7 +76,7 @@ export default class PasteRenamePlugin extends Plugin {
 	excludeExtensionRegex: RegExp | null = null
 	excludePatternError: string | null = null
 	pendingRenameRequests: PendingRenameRequest[] = []
-	readyBursts: RenameBurst[] = []
+	readyNotes: TFile[] = []
 	savedNotes = new Map<TFile, Promise<void>>()
 	indexResolvers = new Map<TFile, (indexedText?: string) => void>()
 	processingBurst = false
@@ -172,10 +170,6 @@ export default class PasteRenamePlugin extends Plugin {
 		this.pendingRenameRequests = this.pendingRenameRequests
 			.map(request => ({ ...request, openNotesAtCreate: request.openNotesAtCreate.filter(note => openNotes.has(note)) }))
 			.filter(request => request.openNotesAtCreate.length && exists(request.file))
-		this.readyBursts = this.readyBursts
-			.filter(burst => openNotes.has(burst.sourceFile))
-			.map(burst => ({ ...burst, requests: burst.requests.filter(({ file }) => exists(file)) }))
-			.filter(burst => burst.requests.length)
 	}
 
 	createReferences(content: string): Array<ReferencePath & { link: string; original: string }> {
@@ -217,10 +211,8 @@ export default class PasteRenamePlugin extends Plugin {
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (!requests.length || !view) return
 		const targets = this.linkedTargets(sourceFile, view, indexedText, cache)
-		const ready = requests.filter(request => targets.has(request.file))
-		if (!ready.length) return
-		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
-		this.readyBursts.push({ sourceFile, requests: ready })
+		if (!requests.some(request => targets.has(request.file))) return
+		if (!this.readyNotes.includes(sourceFile)) this.readyNotes.push(sourceFile)
 		void this.processPendingBursts()
 	}
 
@@ -243,27 +235,22 @@ export default class PasteRenamePlugin extends Plugin {
 		if (this.processingBurst) return
 		this.processingBurst = true
 		try {
-			let burst
-			while (!this.unloaded && (burst = this.readyBursts.shift())) {
-				// Obsidian links dropped or pasted files one at a time, so files of one note that queued behind a
-				// dialog join one run and can share "Apply to remaining files".
-				const { sourceFile } = burst
-				const joined = this.readyBursts.filter(next => next.sourceFile === sourceFile)
-				this.readyBursts = this.readyBursts.filter(next => next.sourceFile !== sourceFile)
-				const view = this.getOpenMarkdownView(sourceFile)
-				if (!view) continue
-				// Saving unsaved edits before the editor loads a newer file, such as a previous rename's link update,
-				// would write old links over it, so the files wait for the next index of the note.
-				const text = view.getMode() === 'source' ? view.editor.getValue() : view.data
-				const stale = text !== view.data && ![text, view.data].includes(await this.app.vault.read(sourceFile))
-				// A queued file can also lose its link while an earlier dialog is open, so it waits for a link again.
-				const targets = stale ? new Set<TFile | null>() : this.linkedTargets(sourceFile, view)
-				const requests = [burst, ...joined].flatMap(next => next.requests)
-				this.pendingRenameRequests.push(...requests.filter(request => !targets.has(request.file)))
-				const linked = requests.filter(request => targets.has(request.file))
-				if (!linked.length) continue
+			let sourceFile
+			while (!this.unloaded && (sourceFile = this.readyNotes.shift())) {
 				try {
-					await this.processRenameBurst({ sourceFile, requests: linked })
+					this.dropClosedRequests()
+					const view = this.getOpenMarkdownView(sourceFile)
+					if (!view) continue
+					// Saving unsaved edits before the editor loads a newer file, such as a previous rename's link update,
+					// would write old links over it, so the files wait for the next index of the note.
+					const text = view.getMode() === 'source' ? view.editor.getValue() : view.data
+					if (text !== view.data && ![text, view.data].includes(await this.app.vault.read(sourceFile))) continue
+					// Files stay pending until their note's run starts, so a file that lost its link waits for one again,
+					// and files that Obsidian linked one at a time behind a dialog share "Apply to remaining files".
+					const targets = this.linkedTargets(sourceFile, view)
+					const requests = this.pendingRenameRequests.filter(request => targets.has(request.file))
+					this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !requests.includes(request))
+					if (requests.length) await this.processRenameBurst(sourceFile, requests)
 				} catch (error) {
 					console.error('Could not process attachment renames', error)
 					if (!this.unloaded) new Notice('Could not process attachment renames')
@@ -274,7 +261,7 @@ export default class PasteRenamePlugin extends Plugin {
 		}
 	}
 
-	async processRenameBurst({ sourceFile, requests }: RenameBurst) {
+	async processRenameBurst(sourceFile: TFile, requests: RenameRequest[]) {
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (view?.getMode() === 'source') await view.save()
 		const current = () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile))
@@ -554,7 +541,7 @@ export default class PasteRenamePlugin extends Plugin {
 	onunload() {
 		this.unloaded = true
 		for (const resolve of [...this.indexResolvers.values()]) resolve()
-		this.readyBursts = []
+		this.readyNotes = []
 		this.pendingRenameRequests = []
 		const modals = this.modals.slice()
 		this.modals = []

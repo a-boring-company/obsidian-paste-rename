@@ -1403,6 +1403,23 @@ it('lets the editor load a rename before a later file saves the note', async () 
 	expect(harness.diskContent()).toBe('# Note\n![[assets/source.png]]\n![[assets/source-1.png]]\n')
 })
 
+it('keeps a linked file pending when reading its note fails', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/one.png'], content: '', imageOutput: 'markdown' })
+	const { app, editor, files: [one], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	vi.mocked(app.vault.read).mockRejectedValueOnce(new Error('read failed'))
+
+	events.create(one)
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: '![[assets/one.png]]' }] })
+	events.editorChange()
+	await settle()
+	expect(noticeMessages).toEqual(['Could not process attachment renames'])
+	events.editorChange()
+
+	await vi.waitFor(() => expect(one.path).toBe('assets/source.png'))
+})
+
 it('renames a dialog-confirmed file with its format at confirmation', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content: '', imageOutput: 'markdown' })
 	const { app, editor, files: [file] } = harness
