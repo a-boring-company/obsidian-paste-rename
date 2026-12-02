@@ -6,7 +6,7 @@
 	"scripts": {
 		"start": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && BUILD_ENV=production node esbuild.config.mjs && cp manifest.json attachment-types.default.json build && rm -f build/attachment-types.json",
-		"lint": "npm exec -- eslint src tests",
+		"lint": "npm exec -- eslint --max-warnings=0 src tests",
 		"typecheck": "tsc --noEmit --skipLibCheck",
 		"test": "vitest run",
 		"coverage": "vitest run --coverage",
