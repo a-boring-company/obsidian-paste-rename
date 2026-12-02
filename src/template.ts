@@ -21,7 +21,8 @@ export const expandTemplate = (
 ) => tmpl.replace(templateTokenRegex, (_match, dateFormat: string, frontmatterKey: string, field: keyof TemplateData) => {
 	if (dateFormat !== undefined) return date.format(dateFormat)
 	if (frontmatterKey !== undefined && frontmatter && Object.prototype.hasOwnProperty.call(frontmatter, frontmatterKey)) {
-		return String(frontmatter[frontmatterKey] ?? '')
+		const value: unknown = frontmatter[frontmatterKey]
+		return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : ''
 	}
 	if (frontmatterKey !== undefined) return ''
 	return data[field]
