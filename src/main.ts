@@ -1,6 +1,7 @@
 import {
 	App,
 	Editor,
+	getLinkpath,
   HeadingCache,
 	MarkdownView,
   Modal,
@@ -272,8 +273,9 @@ export default class PasteRenamePlugin extends Plugin {
 		const requests = this.pendingRenameRequests
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (!requests.length || !view) return
-		const content = view.editor.getValue()
-		if (cache && indexedText !== content) return
+		const inSourceMode = view.getMode() === 'source'
+		const content = inSourceMode ? view.editor.getValue() : indexedText
+		if (content === undefined || (inSourceMode && cache && indexedText !== content)) return
 		const exact = cache ?? this.metadataLedger.exact(sourceFile.path, content)
 		const references = this.createReferences(content, exact)
 		const candidates = exact ? references : references.filter(reference => {
@@ -281,9 +283,10 @@ export default class PasteRenamePlugin extends Plugin {
 			const prefix = content.slice(lineStart, reference.start)
 			return !/^(?: {4}|\t)/.test(prefix)
 		})
-		const occurrences = mapCachedOccurrencesByTargetPath(candidates, requests.map(request => request.file.path),
-			link => this.app.metadataCache.getFirstLinkpathDest(link, sourceFile.path))
-		const ready = requests.filter(request => occurrences.has(request.file.path))
+		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
+		const occurrences = mapCachedOccurrencesByTargetPath(candidates, requests.map(request => request.file.path), resolve)
+		const propertyTargets = new Set(exact?.frontmatterLinks?.map(reference => resolve(reference.link)))
+		const ready = requests.filter(request => occurrences.has(request.file.path) || propertyTargets.has(request.file))
 		if (!ready.length) return
 		this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !ready.includes(request))
 		this.readyBursts.push(ready.map(({ file, autoRename }) => ({ file, autoRename, sourceFile })))
@@ -313,7 +316,7 @@ export default class PasteRenamePlugin extends Plugin {
 		const sourceFile = requests[0].sourceFile
 		const view = this.getOpenMarkdownView(sourceFile)
 		if (!view || !this.isCurrent(generation)) return
-		await view.save()
+		if (view.getMode() === 'source') await view.save()
 		const current = () => this.isCurrent(generation) && Boolean(this.getOpenMarkdownView(sourceFile))
 		const tasks: RenameTask[] = []
 		for (const request of requests) {
@@ -328,7 +331,7 @@ export default class PasteRenamePlugin extends Plugin {
 		let skipped = 0
 		let renamedButUnsynchronized = 0
 		const completed = new Set<TFile>()
-		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(link, sourceFile.path)
+		const resolve = (link: string) => this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link), sourceFile.path)
 		let state = createBatchChoiceState(tasks.map(task => ({ id: task.id, proposedName: task.stem })))
 		burst: while (state.remaining.length && current()) {
 			const task = tasks[Number(state.remaining[0].id)]
@@ -347,8 +350,10 @@ export default class PasteRenamePlugin extends Plugin {
 					skipped++
 					continue
 				}
-				const references = this.createReferences(text, this.metadataLedger.exact(sourceFile.path, text))
-				if (!references.some(reference => resolve(reference.link) === file)) continue
+				const exact = this.metadataLedger.exact(sourceFile.path, text)
+				const references = this.createReferences(text, exact)
+				if (!references.some(reference => resolve(reference.link) === file)
+					&& !exact?.frontmatterLinks?.some(reference => resolve(reference.link) === file)) continue
 				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, extension, false, current)) {
 					if (file.path === oldPath) skipped++
 					else renamedButUnsynchronized++

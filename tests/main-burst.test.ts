@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { App, Editor, MarkdownView, PluginManifest, TFile } from 'obsidian'
+import { getLinkpath } from 'obsidian'
+import type { App, CachedMetadata, Editor, MarkdownView, PluginManifest, TFile } from 'obsidian'
 
 import PasteRenamePlugin, { DEFAULT_SETTINGS } from '../src/main'
 import { ImageBatchRenameModal } from '../src/batch'
@@ -115,7 +116,7 @@ function createLiveHarness(options: LiveHarnessOptions) {
 			editorContent = `${editorContent.slice(0, start)}${change.text}${editorContent.slice(end)}`
 		},
 	} as unknown as Editor
-	const view = { file: sourceFile, editor, data: content, save: async () => { diskContent = editorContent } } as MarkdownView
+	const view = { file: sourceFile, editor, data: content, getMode: () => 'source', save: async () => { diskContent = editorContent } } as MarkdownView
 	const filesByPath = new Map([[sourceFile.path, sourceFile], [file.path, file]])
 	const resolveMetadata = options.metadataResolve ?? ((link: string, availableFiles: Map<string, TFile>) => availableFiles.get(link) ?? null)
 	const app = {
@@ -167,6 +168,7 @@ interface BurstProductionHarnessOptions {
 	metadataSeedContent?: string
 	manualBatch?: boolean
 	deferModify?: boolean
+	mode?: ReturnType<MarkdownView['getMode']>
 }
 
 function cachedMetadataFor(value: string) {
@@ -224,23 +226,28 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		},
 	} as unknown as Editor
 	const baselineContent = options.baselineContent ?? editorInitialContent
-	const view = { file: sourceFile, editor, data: baselineContent, save: async () => { diskContent = editorContent } } as MarkdownView
+	const view = {
+		file: sourceFile, editor, data: baselineContent,
+		getMode: () => options.mode ?? 'source',
+		save: vi.fn(async () => { diskContent = editorContent }),
+	} as unknown as MarkdownView
 	const modify = () => {
 		if (recordMetadataOnProcess) recordMetadata(diskContent)
-		if (options.manualBatch) return
+		if (options.manualBatch || options.mode === 'preview') return
 		const refreshEditor = () => { editorContent = diskContent }
 		if (options.deferModify) setTimeout(refreshEditor, 7)
 		else refreshEditor()
 	}
 	const renameFile = vi.fn(async (target: TFile, newPath: string) => {
 		const references = options.manualBatch ? [] : findReferenceOccurrences(diskContent)
-			.filter(reference => metadataResolve(reference.path) === target)
+			.filter(reference => metadataResolve(getLinkpath(reference.path)) === target)
 		filesByPath.delete(target.path)
 		;(target as unknown as MockTFile).setPath(newPath)
 		filesByPath.set(target.path, target)
 		if (!references.length) return
 		for (const { destinationStart, destinationEnd } of references.reverse()) {
-			diskContent = diskContent.slice(0, destinationStart) + linkForPath(newPath) + diskContent.slice(destinationEnd)
+			diskContent = diskContent.slice(0, destinationStart) + linkForPath(newPath)
+				+ diskContent.slice(destinationStart + getLinkpath(diskContent.slice(destinationStart, destinationEnd)).length)
 		}
 		modify()
 	})
@@ -321,18 +328,50 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 		create: (file: TFile) => events.get('create')?.(file as never),
 		layoutChange: () => events.get('layout-change')?.(),
 		editorChange: () => events.get('editor-change')?.(editorSession.editor as never, editorSession.view as never),
-		index: (content: string) => events.get('changed')?.(
-			sourceFile as never, content as never, cachedMetadataFor(content).cache as never,
+		index: (content: string, cache: CachedMetadata = cachedMetadataFor(content).cache) => events.get('changed')?.(
+			sourceFile as never, content as never, cache as never,
 		),
 	}
 }
 
 it.each([
-	{ timing: 'during download', linked: false, diskFirst: false },
-	{ timing: 'after rewrite', linked: false, diskFirst: true },
-	{ timing: 'automatic', linked: false, diskFirst: false },
-	{ timing: 'after rewrite', linked: true, diskFirst: true },
-])('renames all eight downloads with $timing decisions (linked: $linked)', async ({ timing, linked, diskFirst }) => {
+	{
+		filePath: 'assets/cover.png',
+		content: '---\ncover: "[[assets/cover.png]]"\n---',
+		cache: { frontmatterLinks: [{ key: 'cover', link: 'assets/cover.png', original: '[[assets/cover.png]]' }] },
+		expected: '---\ncover: "[[assets/renamed.png]]"\n---',
+	},
+	{
+		filePath: 'assets/report.pdf',
+		content: '![[assets/report.pdf#page=3]]',
+		cache: undefined,
+		expected: '![[assets/renamed.pdf#page=3]]',
+	},
+])('wakes and renames $filePath while preserving the reference', async ({ filePath, content, cache, expected }) => {
+	const harness = createBurstProductionHarness({
+		filePaths: [filePath], content: '', recordMetadataOnProcess: false,
+	})
+	const { app, files: [file], plugin, sourceFile } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.handleAllAttachments = true
+	plugin.settings.autoRename = true
+	vi.spyOn(plugin, 'generateNewName').mockReturnValue({ stem: 'renamed', isMeaningful: true })
+
+	events.create(file)
+	await app.vault.process(sourceFile, () => content)
+	events.index(content, cache)
+
+	await vi.waitFor(() => expect(harness.diskContent()).toBe(expected))
+	expect(file.basename).toBe('renamed')
+})
+
+it.each([
+	{ timing: 'during download', linked: false, diskFirst: false, preview: false },
+	{ timing: 'after rewrite', linked: false, diskFirst: true, preview: false },
+	{ timing: 'automatic', linked: false, diskFirst: false, preview: false },
+	{ timing: 'after rewrite', linked: true, diskFirst: true, preview: false },
+	{ timing: 'after rewrite', linked: false, diskFirst: true, preview: true },
+])('renames all eight downloads with $timing decisions (linked: $linked, preview: $preview)', async ({ timing, linked, diskFirst, preview }) => {
 	vi.useFakeTimers()
 	vi.stubGlobal('window', globalThis)
 	try {
@@ -346,6 +385,7 @@ it.each([
 		// Linked images must still be found after the first rename makes the index stale.
 		const harness = createBurstProductionHarness({
 			filePaths: paths, content: remote, deferModify: true, recordMetadataOnProcess: !linked,
+			mode: preview ? 'preview' : 'source',
 		})
 		const { app, editor, files, plugin, sourceFile } = harness
 		const events = await registerDownloadEvents(harness)
@@ -386,7 +426,7 @@ it.each([
 		await app.vault.process(sourceFile, () => local)
 		events.index(local)
 		await vi.advanceTimersByTimeAsync(0)
-		if (diskFirst) {
+		if (diskFirst && !preview) {
 			expect(harness.diskContent()).toBe(local)
 			expect(editor.getValue()).toBe(remote)
 			expect(dialogText).toHaveLength(0)
@@ -404,9 +444,10 @@ it.each([
 			renderFigure({ src: path, stem: i ? `source-${i}` : 'source', width: 80 }),
 		))
 		expect(harness.diskContent()).toBe(expected)
-		expect(editor.getValue()).toBe(expected)
+		expect(editor.getValue()).toBe(preview ? remote : expected)
+		if (preview) expect(harness.editorSession.view.save).not.toHaveBeenCalled()
 		expect(dialogText).toHaveLength(timing === 'automatic' ? 0 : 8)
-		expect(dialogText.every(text => !text.includes('![](https://'))).toBe(true)
+		expect(dialogText.every(text => preview ? text === remote : !text.includes('![](https://'))).toBe(true)
 		expect(noticeMessages).toEqual([])
 	} finally {
 		vi.useRealTimers()

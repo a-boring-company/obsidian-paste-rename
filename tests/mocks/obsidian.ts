@@ -1,3 +1,7 @@
+export function getLinkpath(link: string): string {
+	return link.split('#', 1)[0]
+}
+
 export const noticeMessages: string[] = []
 
 export class App {}
