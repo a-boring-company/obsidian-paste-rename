@@ -2225,6 +2225,50 @@ it.each([false, true])('keeps a pending attachment when its link is removed duri
 	expect(dialog).toHaveBeenCalledTimes(manualIndex ? 1 : 2)
 })
 
+it('keeps a confirmed name when the pane waiting for the index closes and another still shows the note', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, imageOutput: 'markdown', manualIndex: true })
+	const { app, view, sourceFile, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	const copy = Object.assign(new MockMarkdownView(), view)
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view }, { view: copy }] })
+	let finish: (choice: ModalChoice) => void = () => { throw new Error('Dialog did not open') }
+	const decision = new Promise<ModalChoice>(resolve => { finish = resolve })
+	const dialog = vi.fn(() => decision)
+	dialogDecision = dialog
+	events.create(file)
+	events.index(content)
+	await settle()
+
+	await app.vault.process(sourceFile, () => `${content}\n`)
+	finish({ action: 'rename', name: 'confirmed', applyToRemaining: false })
+	await settle()
+	Object.assign(app.workspace, { getLeavesOfType: () => [{ view: copy }] })
+	events.layoutChange()
+	await settle()
+	events.index(harness.diskContent())
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/confirmed.png'))
+	expect(dialog).toHaveBeenCalledTimes(1)
+})
+
+it('waits for the first index of a note before a batch command', async () => {
+	const content = '![[assets/photo.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content, manualIndex: true, imageOutput: 'markdown' })
+	const { app, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	const getFileCache = app.metadataCache.getFileCache.bind(app.metadataCache)
+	Object.assign(app.metadataCache, { getFileCache: () => null })
+
+	events.runCommand(instantBatchCommand)
+	await settle()
+	expect(file.path).toBe('assets/photo.png')
+	Object.assign(app.metadataCache, { getFileCache })
+	events.index(content)
+
+	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
+})
+
 it('waits for the index when a closed note was written before a batch command', async () => {
 	const content = '![[assets/old.png]]'
 	const updated = `${content}\n\n![[assets/new.png]]`

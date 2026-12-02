@@ -205,10 +205,10 @@ export default class PasteRenamePlugin extends Plugin {
 		void this.processPendingBursts()
 	}
 
-	// An unseen note uses the existing cache until this session observes a write.
+	// An unseen note uses the existing cache until this session observes a write; a note not indexed yet has none.
 	indexedCache(file: TFile, text: string): CachedMetadata | null | undefined {
 		const index = this.noteIndexes.get(file)
-		return index === undefined ? this.app.metadataCache.getFileCache(file)
+		return index === undefined ? this.app.metadataCache.getFileCache(file) ?? undefined
 			: index?.text === text ? index.cache : undefined
 	}
 
@@ -216,19 +216,19 @@ export default class PasteRenamePlugin extends Plugin {
 		for (const wake of this.indexWaiters) wake()
 	}
 
-	isOpenView(file: TFile, view: MarkdownView): boolean {
-		return !this.unloaded && view.file === file && this.getExactVaultFile(file.path) === file
-			&& this.app.workspace.getLeavesOfType('markdown').some(leaf => leaf.view === view)
+	// Any pane showing the note keeps a wait alive.
+	isOpenNote(file: TFile): boolean {
+		return !this.unloaded && this.getExactVaultFile(file.path) === file && Boolean(this.getOpenMarkdownView(file))
 	}
 
-	async waitForIndex(file: TFile, view: MarkdownView): Promise<NoteIndex | null> {
-		while (this.isOpenView(file, view)) {
+	async waitForIndex(file: TFile): Promise<NoteIndex | null> {
+		while (this.isOpenNote(file)) {
 			let wake!: () => void
 			const changed = new Promise<void>(resolve => { wake = resolve })
 			this.indexWaiters.add(wake)
 			try {
 				const text = await this.app.vault.read(file)
-				if (!this.isOpenView(file, view)) return null
+				if (!this.isOpenNote(file)) return null
 				const cache = this.indexedCache(file, text)
 				if (cache !== undefined) return { text, cache }
 				await changed
@@ -252,7 +252,7 @@ export default class PasteRenamePlugin extends Plugin {
 					// Saving unsaved edits before the editor loads a newer file, such as a previous rename's link update,
 					// would write old links over it, so the files wait for the next index of the note.
 					const disk = await this.app.vault.read(sourceFile)
-					if (!this.isOpenView(sourceFile, view)) continue
+					if (this.getOpenMarkdownView(sourceFile) !== view) continue
 					if (view.getMode() === 'source') {
 						const text = view.editor.getValue()
 						if (text !== view.data && disk !== text && disk !== view.data) continue
@@ -314,8 +314,7 @@ export default class PasteRenamePlugin extends Plugin {
 					// Recheck a confirmed group before its first rename changes the indexed text.
 					// A late index waits instead of dropping the confirmed decision.
 					if (!confirmedTargets) {
-						const view = this.getOpenMarkdownView(sourceFile)
-						const index = view && await this.waitForIndex(sourceFile, view)
+						const index = await this.waitForIndex(sourceFile)
 						if (!index || !current()) break burst
 						confirmedTargets = this.indexedTargets(sourceFile, index.text, index.cache)
 					}
@@ -363,12 +362,12 @@ export default class PasteRenamePlugin extends Plugin {
 		renamedFigures = new Map<string, TFile>(), previousIndex?: NoteIndex) {
 		try {
 			for (;;) {
-				// Any pane still showing the note can supply the index; with none left, this pass is the last.
-				let waitView: MarkdownView | undefined
+				// With no pane left showing the note, this pass is the last.
+				let wait = false
 				await this.app.vault.process(sourceFile, text => {
 					const cache = this.indexedCache(sourceFile, text)
-					waitView = cache === undefined && !this.unloaded ? this.getOpenMarkdownView(sourceFile) : undefined
-					if (waitView) return text
+					wait = cache === undefined && this.isOpenNote(sourceFile)
+					if (wait) return text
 					const replacements: Array<{ start: number; end: number; value: string }> = []
 					// A native link update can shift an indexed figure before unload cancels the wait.
 					const figures = cache === undefined && previousIndex
@@ -407,8 +406,8 @@ export default class PasteRenamePlugin extends Plugin {
 					return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>
 						result.slice(0, start) + value + result.slice(end), text)
 				})
-				if (!waitView) return
-				await this.waitForIndex(sourceFile, waitView)
+				if (!wait) return
+				await this.waitForIndex(sourceFile)
 			}
 		} catch (error) {
 			console.error('Could not update attachment figures', error)
@@ -528,7 +527,7 @@ export default class PasteRenamePlugin extends Plugin {
 		}
 		let index: NoteIndex | null
 		try {
-			index = await this.waitForIndex(sourceFile, view)
+			index = await this.waitForIndex(sourceFile)
 		} catch (error) {
 			console.error('Could not read the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not read the active note before batch rename')
