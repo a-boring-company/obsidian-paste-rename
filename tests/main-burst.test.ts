@@ -1848,6 +1848,29 @@ it('abandons a create burst if its Source pane closes while saving', async () =>
 	expect(harness.diskContent()).toBe(content)
 })
 
+it('keeps a file pending for another open note when its Source pane closes while saving', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, imageOutput: 'markdown' })
+	const { app, view, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.autoRename = true
+	const leaves = app.workspace.getLeavesOfType('markdown')
+	vi.spyOn(view, 'save').mockImplementationOnce(async () => {
+		Object.assign(app.workspace, { getLeavesOfType: () => leaves.slice(1) })
+	})
+
+	events.create(file)
+	events.index(content)
+	await settle()
+	expect(file.path).toBe('assets/old.png')
+	Object.assign(app.workspace, { getLeavesOfType: () => leaves })
+	events.index(content)
+	await settle()
+
+	expect(file.path).toBe('assets/source.png')
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+})
+
 it.each(['layout change', 'pane gone', 'no change'] as const)('rechecks queued download bursts after %s', async scenario => {
 	const first = '![[assets/first.png]]'
 	const content = `${first}\n![[assets/second.png]]`

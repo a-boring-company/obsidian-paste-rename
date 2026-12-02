@@ -252,7 +252,13 @@ export default class PasteRenamePlugin extends Plugin {
 					if (view.getMode() === 'source') await view.save()
 					const requests = this.pendingRenameRequests.filter(request => targets.has(request.file))
 					this.pendingRenameRequests = this.pendingRenameRequests.filter(request => !requests.includes(request))
-					if (requests.length) await this.processRenameBurst(sourceFile, requests)
+					const decided = new Set<TFile>()
+					try {
+						if (requests.length) await this.processRenameBurst(sourceFile, requests, decided)
+					} finally {
+						// A run that stops early, such as when its note closes, leaves its undecided files waiting under their own rules.
+						this.pendingRenameRequests.push(...requests.filter(request => !decided.has(request.file)))
+					}
 				} catch (error) {
 					console.error('Could not process attachment renames', error)
 					if (!this.unloaded) new Notice('Could not process attachment renames')
@@ -263,7 +269,7 @@ export default class PasteRenamePlugin extends Plugin {
 		}
 	}
 
-	async processRenameBurst(sourceFile: TFile, requests: RenameRequest[]) {
+	async processRenameBurst(sourceFile: TFile, requests: RenameRequest[], decided: Set<TFile>) {
 		const current = () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile))
 		const tasks: RenameTask[] = []
 		for (const { file, autoRename } of requests) {
@@ -283,6 +289,7 @@ export default class PasteRenamePlugin extends Plugin {
 			for (const decision of selected.decisions) {
 				if (!current()) break burst
 				const { file } = tasks[Number(decision.id)]
+				decided.add(file)
 				const oldPath = file.path
 				const oldName = file.name
 				if (this.getExactVaultFile(oldPath) !== file) {
