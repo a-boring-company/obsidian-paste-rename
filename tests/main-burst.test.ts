@@ -141,6 +141,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 			readBinary: async () => new ArrayBuffer(0),
 			getAbstractFileByPath: (filePath: string) => filesByPath.get(filePath) ?? null,
 			read: vi.fn(async () => diskContent),
+			cachedRead: async () => diskContent,
 			process: async (_target: TFile, transform: (value: string) => string) => {
 				diskContent = transform(diskContent)
 				modify()
@@ -323,6 +324,21 @@ it('waits for a link when the indexed property was removed from the open note', 
 	events.index(content, { frontmatterLinks })
 
 	await vi.waitFor(() => expect(file.path).toBe('assets/renamed.png'))
+})
+
+it('leaves a file alone in Reading view when the note only shows link-like text the index does not list', async () => {
+	const filePath = 'assets/manual.pdf'
+	const harness = createBurstProductionHarness({ filePaths: [filePath], content: `\\[Manual](${filePath})`, mode: 'preview' })
+	const { app, files: [file], plugin } = harness
+	const events = await registerDownloadEvents(harness)
+	plugin.settings.handleAllAttachments = true
+	plugin.settings.autoRename = true
+	vi.spyOn(app.metadataCache, 'getFileCache').mockReturnValue({})
+
+	events.create(file)
+	await new Promise<void>(resolve => setImmediate(resolve))
+
+	expect(file.path).toBe(filePath)
 })
 
 it('renames an attachment in Reading view when its link was indexed before the file arrived', async () => {
@@ -1087,9 +1103,27 @@ it('renames only embedded files present in the index after saving the Source vie
 	const events = await registerDownloadEvents(harness)
 
 	events.runCommand('batch-rename-all-images')
+	await settle()
+	expect(files[0].path).toBe('assets/old.png')
+	events.index(content)
 
 	await vi.waitFor(() => expect(diskContent()).toBe(content.replace('old.png', 'source.png')))
 	expect(files.map(file => file.path)).toEqual(['assets/source.png', 'assets/code.png', 'assets/indented.png', 'assets/unindexed.png'])
+})
+
+it('stops a batch quietly when unloaded while waiting for the saved note to be indexed', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, diskContent: '' })
+	const { plugin, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand('batch-rename-all-images')
+	await settle()
+	plugin.onunload()
+	await settle()
+
+	expect(file.path).toBe('assets/old.png')
+	expect(noticeMessages).toEqual([])
 })
 
 const instantBatchCommand = 'batch-rename-all-images'
@@ -1434,7 +1468,8 @@ it.each(['removed file', 'failed rename', 'partially failed rename', 'empty defa
 		expect(noticeMessages).toEqual(scenario === 'failed rename'
 			? ['Skipped 2 attachments because the requested changes could not be applied.']
 			: scenario === 'removed file' || scenario === 'empty defaults'
-				? ['Skipped 1 attachment because the requested change could not be applied.'] : [])
+				? ['Skipped 1 attachment because the requested change could not be applied.']
+				: scenario === 'partially failed rename' ? ['An attachment was renamed, but Obsidian reported an error during the rename.'] : [])
 	},
 )
 

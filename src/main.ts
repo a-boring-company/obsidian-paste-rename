@@ -81,6 +81,7 @@ export default class PasteRenamePlugin extends Plugin {
 	excludePatternError: string | null = null
 	pendingRenameRequests: PendingRenameRequest[] = []
 	readyBursts: RenameBurst[] = []
+	indexWaiters = new Map<TFile, () => void>()
 	processingBurst = false
 	unloaded = false
 	attachmentTypeWrites = createSerializedWriteQueue(cloneAttachmentTypeConfig)
@@ -88,6 +89,7 @@ export default class PasteRenamePlugin extends Plugin {
 
 	async onload() {
 		this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => {
+			this.indexWaiters.get(file)?.()
 			this.wakePendingFiles(file, data, cache)
 		}))
 		this.registerEvent(this.app.workspace.on('editor-change', (_editor, info) => {
@@ -219,7 +221,8 @@ export default class PasteRenamePlugin extends Plugin {
 		const content = inSourceMode ? view.editor.getValue() : indexedText ?? view.getViewData()
 		if (inSourceMode && cache && indexedText !== content) return
 		const exact = cache ?? null
-		const references = this.createReferences(content, exact)
+		// Reading view has no live edits, so only the index decides; the text scan serves Source edits awaiting indexing.
+		const references = inSourceMode || exact ? this.createReferences(content, exact) : []
 		const candidates = exact ? references : references.filter(reference => {
 			const lineStart = content.lastIndexOf('\n', reference.start - 1) + 1
 			const prefix = content.slice(lineStart, reference.start)
@@ -269,6 +272,7 @@ export default class PasteRenamePlugin extends Plugin {
 			})
 		}
 		let skipped = 0
+		let unfinished = 0
 		const completed = new Set<TFile>()
 		let state = createBatchChoiceState(tasks.map(task => ({ id: task.id, proposedName: task.stem })))
 		burst: while (state.remaining.length && current()) {
@@ -289,6 +293,7 @@ export default class PasteRenamePlugin extends Plugin {
 				}
 				if (decision.action === 'rename' && !await this.renameFile(file, decision.name, extension, false, current)) {
 					if (file.path === oldPath) skipped++
+					else unfinished++
 					continue
 				}
 				completed.add(file)
@@ -302,6 +307,9 @@ export default class PasteRenamePlugin extends Plugin {
 		}
 		if (skipped && !this.unloaded) {
 			new Notice(`Skipped ${skipped} attachment${skipped === 1 ? '' : 's'} because the requested change${skipped === 1 ? '' : 's'} could not be applied.`)
+		}
+		if (unfinished && !this.unloaded) {
+			new Notice('An attachment was renamed, but Obsidian reported an error during the rename.')
 		}
 	}
 
@@ -444,7 +452,16 @@ export default class PasteRenamePlugin extends Plugin {
 	async scanBatchAttachments(view: MarkdownView, sourceFile: TFile): Promise<TFile[] | null> {
 		if (this.unloaded || view.file !== sourceFile) return null
 		try {
-			if (view.getMode() === 'source') await view.save()
+			if (view.getMode() === 'source') {
+				// The index lags a save, so when the save changes the note, wait for Obsidian to index the saved text.
+				const indexed = view.editor.getValue() === await this.app.vault.cachedRead(sourceFile) ? null
+					: new Promise<void>(resolve => this.indexWaiters.set(sourceFile, () => {
+						this.indexWaiters.delete(sourceFile)
+						resolve()
+					}))
+				await view.save()
+				await indexed
+			}
 		} catch (error) {
 			console.error('Could not save the active note before batch rename', error)
 			if (!this.unloaded) new Notice('Could not save the active note before batch rename')
@@ -501,6 +518,7 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 	onunload() {
 		this.unloaded = true
+		for (const resolve of [...this.indexWaiters.values()]) resolve()
 		this.readyBursts = []
 		this.pendingRenameRequests = []
 		const modals = this.modals.slice()
