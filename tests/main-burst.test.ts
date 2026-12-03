@@ -1121,8 +1121,8 @@ describe('attachment bursts', () => {
 	})
 
 	it('updates repeated occurrences while preserving container links in the live editor', async () => {
-		const paths = ['assets/a.png', 'assets/b.png']
-		const content = `![[${paths[0]}]]\n- ![[${paths[0]}]]\n\n![[${paths[1]}]]`
+		const paths = ['assets/a.png', 'assets/b.png', 'assets/existing.png']
+		const content = `![[${paths[0]}]]\n- ![[${paths[0]}]]\n\n![[${paths[1]}]]\n\n![[${paths[1]}]]![[${paths[2]}]]`
 		const harness = createBurstProductionHarness({ filePaths: paths, content, imageOutput: 'html' })
 		const { editor, files, plugin } = harness
 		plugin.settings.imageNamePattern = 'default'
@@ -1130,7 +1130,7 @@ describe('attachment bursts', () => {
 			action: 'rename', name: 'a-much-longer-confirmed', applyToRemaining: true,
 		})
 
-		await runCreateBurst(harness, files, false)
+		await runCreateBurst(harness, files.slice(0, 2), false)
 
 		const firstPath = 'assets/a-much-longer-confirmed.png'
 		const secondPath = 'assets/default.png'
@@ -1140,6 +1140,8 @@ describe('attachment bursts', () => {
 			`- ![[${firstPath}]]`,
 			'',
 			renderFigure({ src: secondPath, stem: 'default', width: plugin.settings.imageWidth }),
+			'',
+			`![[${secondPath}]]![[${paths[2]}]]`,
 		].join('\n')
 		expect(editor.getValue()).toBe(expectedContent)
 	})
@@ -2007,19 +2009,29 @@ it.each([instantBatchCommand, patternBatchCommand])('%s converts already-named i
 	const unchanged = [
 		`Look: ![[${png}]]`,
 		`![[${pdf}]]`,
-		`![[${png}]]![[${png}]]`,
-		`![[${png}]] ![](${webp})`,
-		linked(png) + linked(webp),
 		`> ![[${png}]]![[${webp}]]`,
 		`![[${png}]] ![second][two]`,
+		`![[${png}]]![](https://example.com/remote.png)`,
+		`![[${png}]]![[${pdf}]]`,
+		`![[${png}]] ![](${webp}) with text`,
+		`![[${png}]] [![](${webp})](https://example.com/page)`,
 		`[two]: ${webp}`,
 	].join('\n\n')
-	const content = [quoted, `![[${png}]]`, unchanged].join('\n\n')
+	const content = [
+		quoted, `![[${png}]]`, `![[${png}]]![[${png}]]`,
+		`  ![[${png}]] \t![](${webp})`, linked(png) + linked(webp),
+	].join('\n\n') + '\n' + unchanged
 	const harness = createBurstProductionHarness({ filePaths, content })
 	const rename = vi.spyOn(harness.app.fileManager, 'renameFile')
 	const events = await registerDownloadEvents(harness)
 	const figure = (src: string) => renderFigure({ src, stem: 'source', width: 80 })
-	const expected = [`> \n${figure(webp).replace(/^/gm, '> ')}\n> `, figure(png), unchanged].join('\n\n')
+	const expected = [
+		`> \n${figure(webp).replace(/^/gm, '> ')}\n> `, figure(png),
+		figure(png), figure(png),
+		figure(png), figure(webp),
+		figure(png), figure(webp),
+		unchanged,
+	].join('\n\n')
 
 	for (let run = 0; run < 2; run++) {
 		events.runCommand(command)
