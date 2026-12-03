@@ -119,6 +119,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	let indexedCache = cachedMetadataFor(diskContent).cache
 	let change: (data: string, cache: CachedMetadata) => void = () => {}
 	let modified: () => void = () => {}
+	let renamed: (file: TFile, oldPath: string) => void = () => {}
 	const index = (data: string, cache = cachedMetadataFor(data).cache) => {
 		indexedText = data
 		indexedCache = cache
@@ -182,9 +183,11 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 				const rawPath = getLinkpath(oldLink)
 				return { start: start + offset, end: start + offset + rawPath.length }
 			}).sort((a, b) => b.start - a.start)
-		filesByPath.delete(target.path)
+		const oldPath = target.path
+		filesByPath.delete(oldPath)
 		if (target instanceof MockTFile) target.path = newPath
 		filesByPath.set(target.path, target)
+		renamed(target, oldPath)
 		if (!references.length) return
 		for (const { start, end } of references) {
 			diskContent = diskContent.slice(0, start) + linkForPath(newPath) + diskContent.slice(end)
@@ -229,7 +232,9 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 	plugin.settings = { ...DEFAULT_SETTINGS, disableRenameNotice: true, imageOutput: options.imageOutput ?? 'html' }
 	return {
 		app,
-		connectEvents: (onChange: typeof change, onModify: typeof modified) => { change = onChange; modified = onModify },
+		connectEvents: (onChange: typeof change, onModify: typeof modified, onRename: typeof renamed) => {
+			change = onChange; modified = onModify; renamed = onRename
+		},
 		index,
 		deleteFile: (file: TFile) => filesByPath.delete(file.path),
 		diskContent: () => diskContent,
@@ -247,16 +252,18 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 	let activeView: MarkdownView | null = markdownFocused ? view : null
 	const events = new Map<string, (...args: never[]) => void>()
 	const commands = new Map<string, () => void>()
-	const on = (name: string, callback: (...args: never[]) => void) => { events.set(name, callback) }
-	Object.assign(app.vault, { on })
-	Object.assign(app.metadataCache, { on })
+	const cleanup: Array<() => void> = []
+	const on = (name: string, callback: (...args: never[]) => void) => { events.set(name, callback); return name }
+	const offref = (name: string) => events.delete(name)
+	Object.assign(app.vault, { on, offref })
+	Object.assign(app.metadataCache, { on, offref })
 	Object.assign(app.workspace, {
 		on,
 		getActiveViewOfType: () => activeView,
 		getLeavesOfType: () => [{ view: view }, { view: otherView }],
 	})
 	Object.assign(plugin, {
-		registerEvent: (): void => undefined,
+		registerEvent: (name: string) => cleanup.push(() => offref(name)),
 		addCommand: ({ id, callback }: { id: string; callback: () => void }) => commands.set(id, callback),
 		addRibbonIcon: (): void => undefined,
 		addSettingTab: (): void => undefined,
@@ -265,7 +272,10 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 	harness.connectEvents(
 		(content, cache) => events.get('changed')?.(sourceFile as never, content as never, cache as never),
 		() => events.get('modify')?.(sourceFile as never),
+		(file, oldPath) => events.get('rename')?.(file as never, oldPath as never),
 	)
+	const unload = plugin.onunload.bind(plugin)
+	plugin.onunload = () => { cleanup.splice(0).reverse().forEach(dispose => dispose()); unload() }
 	configure?.()
 	await plugin.onload()
 	return {
@@ -279,6 +289,9 @@ async function registerDownloadEvents(harness: ReturnType<typeof createBurstProd
 		create: (file: TFile | MockTAbstractFile) => events.get('create')?.(file as never),
 		layoutChange: () => events.get('layout-change')?.(),
 		fileOpen: () => events.get('file-open')?.(),
+		modify: (file: TFile) => events.get('modify')?.(file as never),
+		changed: (file: TFile, text: string) => events.get('changed')?.(file as never, text as never, cachedMetadataFor(text).cache as never),
+		rename: (file: MockTAbstractFile, oldPath: string) => events.get('rename')?.(file as never, oldPath as never),
 		emptyEditorChange: () => events.get('editor-change')?.(view.editor as never, {} as never),
 		editorChange: () => events.get('editor-change')?.(view.editor as never, view as never),
 		index: harness.index,
@@ -1156,95 +1169,143 @@ it('preserves an outside append when batch renaming from Reading view', async ()
 	expect(file.path).toBe('assets/source.png')
 })
 
+const sharedFigure = (stem: string) => renderFigure({ src: `assets/${stem}.png`, stem, width: 80 })
+
+function addClosedFigureNote(app: App, content = sharedFigure('old')) {
+	const note = createFile('notes/shared.md')
+	const { process, read, getAbstractFileByPath, getMarkdownFiles } = app.vault
+	const { getFileCache } = app.metadataCache
+	Object.assign(app.vault, {
+		getMarkdownFiles: () => [...getMarkdownFiles(), note],
+		getAbstractFileByPath: (path: string) => path === note.path ? note : getAbstractFileByPath(path),
+		read: (file: TFile) => file === note ? Promise.resolve(content) : read(file),
+		process: (file: TFile, transform: (value: string) => string) => file === note
+			? Promise.resolve(content = transform(content)) : process(file, transform),
+	})
+	Object.assign(app.metadataCache, {
+		getFileCache: (file: TFile) => file === note ? cachedMetadataFor(content).cache : getFileCache(file),
+	})
+	return () => content
+}
+
 it('retargets a generated figure of the renamed image in another note', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
-	const { app, diskContent, sourceFile } = harness
-	const otherNote = createFile('notes/other.md')
-	const figure = (path: string) => renderFigure({ src: path, stem: path.slice(7, -4), width: 80 })
-	let otherText = `Shared image\n\n${figure('assets/old.png')}\n`
-	const { process } = app.vault
-	const { getFileCache } = app.metadataCache
-	Object.assign(app.vault, {
-		getMarkdownFiles: () => [sourceFile, otherNote],
-		process: (target: TFile, transform: (value: string) => string) => target === otherNote
-			? Promise.resolve(otherText = transform(otherText)) : process(target, transform),
-	})
-	Object.assign(app.metadataCache, {
-		getFileCache: (target: TFile) => target === otherNote ? cachedMetadataFor(otherText).cache : getFileCache(target),
+	const otherText = addClosedFigureNote(harness.app, `Shared image\n\n${sharedFigure('old')}\n`)
+	const events = await registerDownloadEvents(harness)
+	events.runCommand(instantBatchCommand)
+	await vi.waitFor(() => expect(otherText()).toBe(`Shared image\n\n${sharedFigure('source')}\n`))
+	expect(harness.diskContent()).toBe(sharedFigure('source'))
+})
+
+it.each(['succeeds', 'moves then throws'])('retargets a generated figure in another note after a create rename that %s', async outcome => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
+	const { app, files: [file] } = harness
+	const otherText = addClosedFigureNote(app)
+	if (outcome === 'moves then throws') {
+		const { renameFile } = app.fileManager
+		vi.spyOn(app.fileManager, 'renameFile').mockImplementation(async (target, path) => {
+			await renameFile(target, path)
+			throw new Error('after move')
+		})
+	}
+	await runCreateBurst(harness, [file], true)
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+	await vi.waitFor(() => expect(otherText()).toBe(sharedFigure('source')))
+})
+
+it('retargets chained manual renames in one closed-note pass, including reuse of a vacated name', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content: '' })
+	const { app, files: [first, second] } = harness
+	const folderControl = sharedFigure('folder')
+	const otherText = addClosedFigureNote(app, [sharedFigure('old'), sharedFigure('other'), folderControl].join('\n\n'))
+	const events = await registerDownloadEvents(harness)
+	const scan = vi.spyOn(app.vault, 'getMarkdownFiles')
+	events.rename(new MockTAbstractFile(), 'assets/folder.png')
+	await app.fileManager.renameFile(second, 'assets/new.bin')
+	await app.fileManager.renameFile(first, 'assets/other.png')
+	await app.fileManager.renameFile(first, 'assets/final.png')
+	const expected = [sharedFigure('final'), renderFigure({ src: 'assets/new.bin', stem: 'new', width: 80 }), folderControl]
+	await vi.waitFor(() => expect(otherText()).toBe(expected.join('\n\n')))
+	expect(scan).toHaveBeenCalledTimes(1)
+})
+
+it('retargets an earlier move when unloaded in the next rename dialog', async () => {
+	const paths = ['assets/old.png', 'assets/later.png']
+	const harness = createBurstProductionHarness({ filePaths: paths, content: paths.map(path => `![[${path}]]`).join('\n') })
+	const otherText = addClosedFigureNote(harness.app)
+	dialogDecision = modal => {
+		if (modal.hasRemaining) return { action: 'rename', name: 'first', applyToRemaining: false }
+		harness.plugin.onunload()
+		return { action: 'cancel', applyToRemaining: false }
+	}
+	await runCreateBurst(harness, harness.files, false)
+	expect(harness.diskContent()).toBe('![[assets/first.png]]\n![[assets/later.png]]')
+	await vi.waitFor(() => expect(otherText()).toBe(sharedFigure('first')))
+})
+
+it('retargets a closed note when processing the source figure fails', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: sharedFigure('old'), imageOutput: 'markdown' })
+	const otherText = addClosedFigureNote(harness.app)
+	const unreadable = createFile('notes/unreadable.md')
+	const { process, getMarkdownFiles } = harness.app.vault
+	vi.spyOn(harness.app.vault, 'getMarkdownFiles').mockReturnValue([unreadable, ...getMarkdownFiles()])
+	vi.spyOn(harness.app.vault, 'process').mockImplementation(async (file, transform) => {
+		if (file === harness.sourceFile || file === unreadable) throw new Error('note write failed')
+		return process(file, transform)
 	})
 	const events = await registerDownloadEvents(harness)
-
 	events.runCommand(instantBatchCommand)
-
-	await vi.waitFor(() => expect(otherText).toBe(`Shared image\n\n${figure('assets/source.png')}\n`))
-	expect(diskContent()).toBe(figure('assets/source.png'))
+	await vi.waitFor(() => expect(otherText()).toBe(sharedFigure('source')))
+	for (const note of [unreadable, harness.sourceFile]) {
+		expect(console.error).toHaveBeenCalledWith(`Could not retarget figures in ${note.path}`, expect.any(Error))
+	}
+	expect(noticeMessages).toEqual(['Could not update attachment figures'])
 })
 
-it('retargets a generated figure in another note after a create rename', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
-	const { app, sourceFile, files: [file] } = harness
-	const otherNote = createFile('notes/other.md')
-	const figure = (path: string) => renderFigure({ src: path, stem: path.slice(7, -4), width: 80 })
-	let otherText = `${figure('assets/old.png')}\n`
-	const { process } = app.vault
+it('retargets a figure in a closed note once its link update is indexed, including moves queued during the wait', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content: '![[assets/old.png]]' })
+	const { app, sourceFile, files } = harness
+	const note = createFile('notes/closed.md')
+	const body = (link: string, first: string, second: string) =>
+		`[[assets/${link}.png]]\n\n${sharedFigure(first)}\n\n${sharedFigure(second)}`
+	let text = body('old', 'old', 'other')
+	let closedCache = cachedMetadataFor(text).cache
+	const { read, process, getAbstractFileByPath } = app.vault
 	const { getFileCache } = app.metadataCache
+	const events = await registerDownloadEvents(harness)
+	const readClosed = vi.fn(() => Promise.resolve(text))
 	Object.assign(app.vault, {
-		getMarkdownFiles: () => [sourceFile, otherNote],
-		process: (target: TFile, transform: (value: string) => string) => target === otherNote
-			? Promise.resolve(otherText = transform(otherText)) : process(target, transform),
-	})
-	Object.assign(app.metadataCache, {
-		getFileCache: (target: TFile) => target === otherNote ? cachedMetadataFor(otherText).cache : getFileCache(target),
-	})
-
-	await runCreateBurst(harness, [file], true)
-
-	await vi.waitFor(() => expect(otherText).toBe(`${figure('assets/source.png')}\n`))
-	expect(harness.diskContent()).toBe('![[assets/source.png]]')
-})
-
-it('retargets a figure in a closed note once its link update is indexed', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
-	const { app, sourceFile } = harness
-	const otherNote = createFile('notes/other.md')
-	const figure = (path: string) => renderFigure({ src: path, stem: path.slice(7, -4), width: 80 })
-	let otherText = `${figure('assets/old.png')}\n\n- ![[assets/old.png]]\n`
-	let otherIndexed = otherText
-	const { process, getAbstractFileByPath } = app.vault
-	const { getFileCache } = app.metadataCache
-	const { renameFile } = app.fileManager
-	Object.assign(app.vault, {
-		getMarkdownFiles: () => [sourceFile, otherNote],
-		getAbstractFileByPath: (path: string) => path === otherNote.path ? otherNote : getAbstractFileByPath(path),
-		process: (target: TFile, transform: (value: string) => string) => target === otherNote
-			? Promise.resolve(otherText = transform(otherText)) : process(target, transform),
-	})
-	Object.assign(app.metadataCache, {
-		getFileCache: (target: TFile) => target === otherNote ? cachedMetadataFor(otherIndexed).cache : getFileCache(target),
-	})
-	const listeners = new Map<string, (...args: unknown[]) => void>()
-	const events = await registerDownloadEvents(harness, true, () => {
-		for (const source of [app.vault, app.metadataCache] as unknown as Array<{ on: (name: string, callback: (...args: unknown[]) => void) => void }>) {
-			const { on } = source
-			source.on = (name, callback) => { listeners.set(name, callback); on(name, callback) }
-		}
-	})
-	// Like Obsidian, the rename rewrites the closed note's ordinary link at once and indexes it later.
-	Object.assign(app.fileManager, {
-		renameFile: async (target: TFile, newPath: string) => {
-			await renameFile(target, newPath)
-			otherText = otherText.replace('![[assets/old.png]]', `![[${newPath}]]`)
-			listeners.get('modify')?.(otherNote)
-			setTimeout(() => {
-				otherIndexed = otherText
-				listeners.get('changed')?.(otherNote, otherText, cachedMetadataFor(otherText).cache)
-			}, 20)
+		getMarkdownFiles: () => [sourceFile, note],
+		getAbstractFileByPath: (path: string) => path === note.path ? note : getAbstractFileByPath(path),
+		read: (file: TFile) => file === note ? readClosed() : read(file),
+		process: async (file: TFile, transform: (text: string) => string) => {
+			if (file !== note) return process(file, transform)
+			const updated = transform(text)
+			if (text !== updated) {
+				text = updated
+				events.modify(note)
+				closedCache = cachedMetadataFor(text).cache
+				events.changed(note, text)
+			}
+			return text
 		},
 	})
-
+	Object.assign(app.metadataCache, { getFileCache: (file: TFile) => file === note ? closedCache : getFileCache(file) })
 	events.runCommand(instantBatchCommand)
+	await settle()
+	text = body('source', 'old', 'other')
+	events.modify(note)
+	await vi.waitFor(() => expect(readClosed).toHaveBeenCalled())
+	expect(text).toBe(body('source', 'old', 'other'))
 
-	await vi.waitFor(() => expect(otherText).toBe(`${figure('assets/source.png')}\n\n- ![[assets/source.png]]\n`))
+	await app.fileManager.renameFile(files[1], 'assets/later.png')
+	await app.fileManager.renameFile(files[0], 'assets/other.png')
+	text = body('other', 'old', 'other')
+	events.modify(note)
+	harness.plugin.onunload()
+	closedCache = cachedMetadataFor(text).cache
+	events.changed(note, text)
+	await vi.waitFor(() => expect(text).toBe(body('other', 'other', 'later')))
 })
 
 it('batch renames a note with no metadata change since load', async () => {
@@ -1303,18 +1364,20 @@ it('uses the next duplicate number across filename cases', async () => {
 it('updates generated figures at their exact vault paths in Markdown mode', async () => {
 	const decoy = createFile('notes/deep/assets/image.png')
 	const content = renderFigure({ src: 'assets/image.png', stem: 'image', width: 50 })
-	const { diskContent, editor, files: [file], plugin } = createBurstProductionHarness({
+	const harness = createBurstProductionHarness({
 		sourcePath: 'notes/deep/source.md', filePaths: ['assets/image.png'], content,
 		metadataResolve: () => decoy,
 		imageOutput: 'markdown',
 	})
 
+	const { diskContent, editor, files: [file], plugin } = harness
+	await registerDownloadEvents(harness)
 	await plugin.batchRenameAllImages()
 
 	expect(file.path).toBe('assets/source.png')
 	expect(decoy.path).toBe('notes/deep/assets/image.png')
 	const expected = renderFigure({ src: 'assets/source.png', stem: 'source', width: 50 })
-	expect(diskContent()).toBe(expected)
+	await vi.waitFor(() => expect(diskContent()).toBe(expected))
 	expect(editor.getValue()).toBe(expected)
 })
 
@@ -1909,7 +1972,7 @@ it('retargets an existing figure for a completed batch rename when unloaded befo
 	events.runCommand(instantBatchCommand)
 	await settle()
 
-	expect(harness.diskContent()).toBe([renderFigure({ src: 'assets/source.png', stem: 'source', width: 80 }), figures[1]].join('\n\n'))
+	await vi.waitFor(() => expect(harness.diskContent()).toBe([renderFigure({ src: 'assets/source.png', stem: 'source', width: 80 }), figures[1]].join('\n\n')))
 })
 
 it.each(['save', 'read', 'rename', 'format', 'second file', 'figure'] as const)('stops a batch safely when unloaded during %s', async step => {
@@ -2048,7 +2111,7 @@ it('finds a generated figure even if the note has no indexed embeds', async () =
 	const events = await registerDownloadEvents(harness)
 	events.runCommand(instantBatchCommand)
 	await settle()
-	expect(harness.diskContent()).toBe(renderFigure({ src: 'assets/source.png', stem: 'source', width: 50 }))
+	await vi.waitFor(() => expect(harness.diskContent()).toBe(renderFigure({ src: 'assets/source.png', stem: 'source', width: 50 })))
 })
 
 it.each(['removed file', 'failed rename', 'partially failed rename', 'empty defaults', 'unload after skipped', 'unload with open dialog'] as const)(
@@ -2332,9 +2395,10 @@ it('retries on the latest indexed text and updates an owned figure after a liter
 	events.index(appended, fixture(appended, renamedEmbed, file.path))
 	await batch
 
+	events.index(harness.diskContent())
 	const newFigure = (width: number) => renderFigure({ src: file.path, stem: file.basename, width })
-	expect(harness.diskContent()).toBe(prefix + newFigure(45).replace(/\n/g, '\r\n') + '\r\n\r\n'
-		+ newFigure(80) + '\r\n\r\nOutside edit')
+	await vi.waitFor(() => expect(harness.diskContent()).toBe(prefix + newFigure(45).replace(/\n/g, '\r\n') + '\r\n\r\n'
+		+ newFigure(80) + '\r\n\r\nOutside edit'))
 })
 
 it.each(['before', 'after', 'around'] as const)('retargets a figure when native links %s it are rewritten just before unload', async placement => {
@@ -2353,9 +2417,10 @@ it.each(['before', 'after', 'around'] as const)('retargets a figure when native 
 	await settle()
 	expect(harness.diskContent()).toBe(note('![[assets/source.png]]', oldFigure))
 	plugin.onunload()
+	harness.index(harness.diskContent())
 	await batch
 
-	expect(harness.diskContent()).toBe(note('![[assets/source.png]]', renderFigure({ src: file.path, stem: file.basename, width: 45 })))
+	await vi.waitFor(() => expect(harness.diskContent()).toBe(note('![[assets/source.png]]', renderFigure({ src: file.path, stem: file.basename, width: 45 }))))
 })
 
 it('leaves the native Markdown rewrite intact when unload cancels a create figure wait', async () => {
@@ -2574,6 +2639,7 @@ it('leaves a figure alone if its last indexed HTML cannot be located after unloa
 	const rewritten = harness.diskContent().replace(oldFigure, 'Replaced while indexing')
 	await app.vault.process(sourceFile, () => rewritten)
 	plugin.onunload()
+	harness.index(rewritten)
 	await batch
 
 	expect(harness.diskContent()).toBe('![[assets/source.png]]\n\nReplaced while indexing\n\n![[assets/source.png]]')
