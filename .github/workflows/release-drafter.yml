@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: manifest
-        run: echo "version=$(jq -r .version manifest.json)" >> "$GITHUB_OUTPUT"
+        run: jq -er '.version // empty | "version=" + .' manifest.json >> "$GITHUB_OUTPUT"
 
   release-drafter:
     needs: version
@@ -40,7 +40,7 @@ jobs:
 
   assets:
     if: github.event_name == 'push'
-    needs: [version, release-drafter]
+    needs: release-drafter
     runs-on: ubuntu-24.04
     permissions:
       contents: write

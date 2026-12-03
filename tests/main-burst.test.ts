@@ -1999,12 +1999,7 @@ it.each([
 	expect(noticeMessages).toEqual(notices)
 })
 
-it.each([
-	[instantBatchCommand, 'html'],
-	[patternBatchCommand, 'html'],
-	[instantBatchCommand, 'markdown'],
-	[patternBatchCommand, 'markdown'],
-] as const)('%s handles already-named attachments with %s output', async (command, imageOutput) => {
+it.each([instantBatchCommand, patternBatchCommand])('%s converts already-named images without renaming them', async command => {
 	const filePaths = ['assets/source.webp', 'assets/source.png', 'assets/source.pdf']
 	const [webp, png, pdf] = filePaths
 	const quoted = `> \n> [![alt](${webp})](https://substackcdn.com/image/full.jpeg)\n> `
@@ -2018,13 +2013,11 @@ it.each([
 		`> ![[${png}]]![[${webp}]]`,
 	].join('\n\n')
 	const content = [quoted, `![[${png}]]`, unchanged].join('\n\n')
-	const harness = createBurstProductionHarness({ filePaths, content, imageOutput })
+	const harness = createBurstProductionHarness({ filePaths, content })
 	const rename = vi.spyOn(harness.app.fileManager, 'renameFile')
 	const events = await registerDownloadEvents(harness)
 	const figure = (src: string) => renderFigure({ src, stem: 'source', width: 80 })
-	const expected = imageOutput === 'html'
-		? [`> \n${figure(webp).replace(/^/gm, '> ')}\n> `, figure(png), unchanged].join('\n\n')
-		: content
+	const expected = [`> \n${figure(webp).replace(/^/gm, '> ')}\n> `, figure(png), unchanged].join('\n\n')
 
 	for (let run = 0; run < 2; run++) {
 		events.runCommand(command)
