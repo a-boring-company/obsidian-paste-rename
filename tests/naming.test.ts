@@ -46,6 +46,17 @@ it('increments the case-insensitive series for each final extension', () => {
 	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'jpg', attachment)).toBe('photo.jpg')
 })
 
+it('keeps a numbered name that already belongs to the target series', () => {
+	const children = ['photo.webp', 'photo-1.webp', 'photo-2.webp', 'photo-1.png'].map(name => new MockTFile(`assets/${name}`))
+	for (const child of children) child.parent.children = children
+	const [, first, second, png] = children as unknown as TFile[]
+
+	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'webp', first)).toBe('photo-1.webp')
+	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'webp', second)).toBe('photo-2.webp')
+	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'webp', png)).toBe('photo-3.webp')
+	expect(deduplicateNewName({ ...DEFAULT_SETTINGS, dupNumberAlways: true }, 'photo', 'webp', first)).toBe('photo-1.webp')
+})
+
 it('prefixes the next number for extensionless attachments when numbering is mandatory', () => {
 	const file = new MockTFile('assets/incoming')
 	file.parent.children = [new MockTFile('5-Photo'), new MockTFile('9-Photo.png')]

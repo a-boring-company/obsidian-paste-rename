@@ -1,4 +1,4 @@
-import { Modal, TFile, App, Notice, Setting } from 'obsidian';
+import { Modal, TFile, App, Notice, Setting, ButtonComponent } from 'obsidian';
 
 import { lockInputMethodComposition, previewPath } from './rename-modal';
 import { matchBatchName } from './naming';
@@ -28,7 +28,7 @@ export class ImageBatchRenameModal extends Modal {
 	private state: State
 	scanState: BatchScanState = createBatchScanState()
 	requestErrorEl: HTMLElement | null = null
-	renameAllButtonEl: HTMLButtonElement | null = null
+	renameAllButton: ButtonComponent | null = null
 	resultsTbodyEl: HTMLElement | null = null
 
 	constructor(app: App, scanFunc: scanFuncType, renameFunc: renameFuncType, renameExtension: (file: TFile) => Promise<string>, onClose: () => void) {
@@ -120,7 +120,7 @@ export class ImageBatchRenameModal extends Modal {
 
 		new Setting(contentEl)
 			.addButton(button => {
-				this.renameAllButtonEl = button.buttonEl
+				this.renameAllButton = button
 				button.setDisabled(true)
 				button
 					.setButtonText('Rename all')
@@ -151,7 +151,7 @@ export class ImageBatchRenameModal extends Modal {
 	onClose() {
 		invalidateBatchScan(this.scanState)
 		this.requestErrorEl = null
-		this.renameAllButtonEl = null
+		this.renameAllButton = null
 		this.resultsTbodyEl = null
 		const { contentEl } = this;
 		contentEl.empty();
@@ -163,7 +163,7 @@ export class ImageBatchRenameModal extends Modal {
 		supersedeBatchScan(this.scanState)
 		this.state.renameTasks = []
 		this.resultsTbodyEl?.empty()
-		if (this.renameAllButtonEl) this.renameAllButtonEl.disabled = true
+		this.renameAllButton?.setDisabled(true)
 	}
 
 	reportMatchError(message: string, error: unknown) {
@@ -184,7 +184,7 @@ export class ImageBatchRenameModal extends Modal {
 		const token = beginBatchScan(this.scanState)
 		this.state.renameTasks = []
 		tbodyEl.empty()
-		if (this.renameAllButtonEl) this.renameAllButtonEl.disabled = true
+		this.renameAllButton?.setDisabled(true)
 		if (this.requestErrorEl) {
 			this.requestErrorEl.innerText = ''
 			this.requestErrorEl.style.display = 'none'
@@ -215,14 +215,14 @@ export class ImageBatchRenameModal extends Modal {
 			}
 
 			const published = publishBatchScan(this.scanState, renameTasks.length)
-			if (this.renameAllButtonEl) this.renameAllButtonEl.disabled = !published
+			this.renameAllButton?.setDisabled(!published)
 			if (published) {
 				this.state.renameTasks = renameTasks
 			}
 		} catch (error) {
 			if (!isCurrentBatchScan(this.scanState, token)) return
 			this.state.renameTasks = []
-			if (this.renameAllButtonEl) this.renameAllButtonEl.disabled = true
+			this.renameAllButton?.setDisabled(true)
 			tbodyEl.empty()
 			const message = error instanceof SyntaxError ? 'Invalid rename pattern' : 'Could not read attachments'
 			this.reportMatchError(message, error)

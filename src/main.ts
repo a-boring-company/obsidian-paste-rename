@@ -436,9 +436,8 @@ export default class PasteRenamePlugin extends Plugin {
 			if (notify) new Notice('Failed to rename attachment: new name is empty')
 			return false
 		}
-		const name = `${normalizedStem}.${extension}`
-		if (file.name === name) return true
 		const newName = deduplicateNewName(this.settings, normalizedStem, extension, file)
+		if (file.name === newName) return true
 		const oldPath = file.path
 		try {
 			await this.app.fileManager.renameFile(file, renameInPlace(file.path, newName))

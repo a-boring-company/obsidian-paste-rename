@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getLinkpath } from 'obsidian'
-import type { App, CachedMetadata, Editor, MarkdownView, PluginManifest, TFile } from 'obsidian'
+import type { App, ButtonComponent, CachedMetadata, Editor, MarkdownView, PluginManifest, TFile } from 'obsidian'
 
 import PasteRenamePlugin, { DEFAULT_SETTINGS } from '../src/main'
 import type { ModalChoice } from '../src/rename-modal'
@@ -918,9 +918,10 @@ it('keeps a stale batch preview hidden after editing a pattern during format det
 	const [modal] = plugin.modals
 	if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
 	const { rendered, tbody } = createBatchPreview()
-	const button = { disabled: true }
+	// Obsidian's ButtonComponent ignores clicks by its own flag, which only setDisabled changes.
+	const button = { disabled: true, setDisabled(disabled: boolean) { this.disabled = disabled; return this } }
 	modal.resultsTbodyEl = tbody
-	modal.renameAllButtonEl = button as HTMLButtonElement
+	modal.renameAllButton = button as unknown as ButtonComponent
 	modal.invalidateBatchInput('namePattern', '^photo$')
 	modal.invalidateBatchInput('nameReplace', 'old-preview')
 

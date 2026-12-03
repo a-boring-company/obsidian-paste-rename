@@ -12,7 +12,7 @@
 </scope_control>
 
 <node_environment>
-- Use Node.js 24 (`>=24 <25`) and `npm ci`.
+- Use Node.js 26 (`>=26 <27`) and `npm ci`.
 - Do not commit `build/`, `node_modules/`, `data.json`, or `sync-plugin.sh`.
 </node_environment>
 
