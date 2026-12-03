@@ -1180,6 +1180,29 @@ it('retargets a generated figure of the renamed image in another note', async ()
 	expect(diskContent()).toBe(figure('assets/source.png'))
 })
 
+it('retargets a generated figure in another note after a create rename', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
+	const { app, sourceFile, files: [file] } = harness
+	const otherNote = createFile('notes/other.md')
+	const figure = (path: string) => renderFigure({ src: path, stem: path.slice(7, -4), width: 80 })
+	let otherText = `${figure('assets/old.png')}\n`
+	const { process } = app.vault
+	const { getFileCache } = app.metadataCache
+	Object.assign(app.vault, {
+		getMarkdownFiles: () => [sourceFile, otherNote],
+		process: (target: TFile, transform: (value: string) => string) => target === otherNote
+			? Promise.resolve(otherText = transform(otherText)) : process(target, transform),
+	})
+	Object.assign(app.metadataCache, {
+		getFileCache: (target: TFile) => target === otherNote ? cachedMetadataFor(otherText).cache : getFileCache(target),
+	})
+
+	await runCreateBurst(harness, [file], true)
+
+	await vi.waitFor(() => expect(otherText).toBe(`${figure('assets/source.png')}\n`))
+	expect(harness.diskContent()).toBe('![[assets/source.png]]')
+})
+
 it('retargets a figure in a closed note once its link update is indexed', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
 	const { app, sourceFile } = harness

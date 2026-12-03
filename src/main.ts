@@ -299,6 +299,7 @@ export default class PasteRenamePlugin extends Plugin {
 		let skipped = 0
 		let unfinished = 0
 		const completed = new Set<TFile>()
+		const renamed = new Map<string, TFile>()
 		let state = createBatchChoiceState(tasks.map(task => ({ id: task.id, proposedName: task.stem })))
 		burst: while (state.remaining.length && current()) {
 			const task = tasks[Number(state.remaining[0].id)]
@@ -335,14 +336,13 @@ export default class PasteRenamePlugin extends Plugin {
 				}
 				decided.add(file)
 				completed.add(file)
+				if (file.path !== oldPath) renamed.set(oldPath, file)
 				if (tasks.length === 1 && current() && !this.settings.disableRenameNotice && file.path !== oldPath) {
 					new Notice(`Renamed ${oldName} to ${file.name}`)
 				}
 			}
 		}
-		if (!this.unloaded && this.settings.imageOutput === 'html' && completed.size) {
-			void this.updateFigures(sourceFile, completed)
-		}
+		if (!this.unloaded && completed.size) void this.updateFigures(sourceFile, completed, renamed)
 		if (skipped && !this.unloaded) {
 			new Notice(`Skipped ${skipped} attachment${skipped === 1 ? '' : 's'} because the requested change${skipped === 1 ? '' : 's'} could not be applied.`)
 		}
@@ -413,8 +413,16 @@ export default class PasteRenamePlugin extends Plugin {
 					return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>
 						result.slice(0, start) + value + result.slice(end), text)
 				})
-				if (!wait) return
+				if (!wait) break
 				await this.waitForIndex(sourceFile, closed)
+			}
+			// Obsidian does not update generated figure paths, so every other note with HTML is retargeted too.
+			// An unchanged note is not written.
+			if (closed || !renamedFigures.size) return
+			for (const note of this.app.vault.getMarkdownFiles()) {
+				if (note !== sourceFile && this.app.metadataCache.getFileCache(note)?.sections?.some(({ type }) => type === 'html')) {
+					await this.updateFigures(note, new Set(), renamedFigures, undefined, true)
+				}
 			}
 		} catch (error) {
 			console.error('Could not update attachment figures', error)
@@ -559,15 +567,8 @@ export default class PasteRenamePlugin extends Plugin {
 			if (file.path !== oldPath) renamed.set(oldPath, file)
 			if (!proceed) break
 		}
-		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload,
-		// in this note and in every other note with HTML. An unchanged note is not written.
-		if (!renamed.size) return
-		await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, index)
-		for (const note of this.app.vault.getMarkdownFiles()) {
-			if (note !== sourceFile && this.app.metadataCache.getFileCache(note)?.sections?.some(({ type }) => type === 'html')) {
-				await this.updateFigures(note, new Set(), renamed, undefined, true)
-			}
-		}
+		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload.
+		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, index)
 	}
 
 	getExactVaultFile(filePath: string): TFile | null {

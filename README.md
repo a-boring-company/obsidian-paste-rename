@@ -20,7 +20,7 @@ Reload Obsidian, then enable **Paste Rename** under **Settings > Community plugi
 
 ## Use
 
-Paste an image or an allowlisted attachment into an open Markdown note. Paste Rename also handles attachments saved by Obsidian’s **Download attachments** command once the open note links to them. Enter a filename without the extension, then press Enter. New installs use centered HTML figures for configured image types and handle all allowlisted attachments; existing saved settings are preserved. Set **Image output** to Markdown to keep Obsidian's generated links, or enable **Auto rename** to skip the prompt.
+Paste an image or an allowlisted attachment into an open Markdown note. Paste Rename also handles attachments saved by Obsidian’s **Download attachments** command once the open note links to them. Enter a filename without the extension, then press Enter. New installs use centered HTML figures for configured image types and handle all allowlisted attachments; existing saved settings are preserved, except that a duplicate number delimiter other than `-`, `_` or `.` becomes `-`. Set **Image output** to Markdown to keep Obsidian's generated links, or enable **Auto rename** to skip the prompt.
 
 Paste Rename converts eligible top-level image references that start at column zero. References in containers, indented blocks, and fenced code blocks keep their Markdown or wiki syntax.
 

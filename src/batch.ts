@@ -106,7 +106,7 @@ export class ImageBatchRenameModal extends Modal {
 		const table = contentEl.createDiv({ cls: 'matched-container' }).createEl('table')
 		const header = table.createEl('thead').createEl('tr')
 		header.createEl('td', { text: 'Original path' })
-		header.createEl('td', { text: 'Renamed Name' })
+		header.createEl('td', { text: 'Requested name (a taken name gets a number)' })
 		const tbodyEl = table.createEl('tbody')
 		this.resultsTbodyEl = tbodyEl
 
