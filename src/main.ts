@@ -590,7 +590,7 @@ export default class PasteRenamePlugin extends Plugin {
 			}
 			const oldPath = file.path
 			const proceed = await this.renameFile(file, stem, extension, true, () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile)))
-			if (file.path !== oldPath) completed.add(file)
+			if (proceed || file.path !== oldPath) completed.add(file)
 			if (!proceed) break
 		}
 		if (completed.size && !this.unloaded) await this.updateFigures(sourceFile, completed)
