@@ -1,0 +1,53 @@
+name: Release Drafter
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: manifest
+        run: echo "version=$(jq -r .version manifest.json)" >> "$GITHUB_OUTPUT"
+
+  release-drafter:
+    needs: version
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    uses: a-boring-company/.github/.github/workflows/release-drafter.yml@main
+    with:
+      # Obsidian requires the release tag to equal the manifest version, with no prefix.
+      tag-prefix: ''
+      version: ${{ needs.version.outputs.version }}
+
+  assets:
+    if: github.event_name == 'push'
+    needs: [version, release-drafter]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: gh release upload "$VERSION" build/main.js build/manifest.json build/styles.css build/attachment-types.default.json --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
