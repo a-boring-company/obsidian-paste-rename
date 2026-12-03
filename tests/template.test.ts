@@ -40,4 +40,9 @@ describe('template expansion', () => {
 		expect(renderTemplate('{{fileName}}-{{DATE:YYYY}}', data)).toBe('note-2026')
 		globalThis.window = previousWindow
 	})
+	it('uses scalar frontmatter values, joins scalar list items and skips objects', () => {
+		const frontmatter = { title: 'Report', sequence: 0, approved: false, aliases: ['Cover', 2, { nested: true }], project: { name: 'Example' } }
+		const pattern = '{{frontmatter:title}}/{{frontmatter:sequence}}/{{frontmatter:approved}}/{{frontmatter:aliases}}/{{frontmatter:project}}'
+		expect(expandTemplate(pattern, data, frontmatter, date)).toBe('Report/0/false/Cover,2/')
+	})
 })

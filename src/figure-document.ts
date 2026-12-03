@@ -1,143 +1,58 @@
 import { renderFigure } from './figure'
-import { advanceMarkdownDocumentContext, emptyMarkdownDocumentContext } from './markdown-context'
-
-function decodeHtmlAttribute(value: string): string {
-	const entities: Record<string, string> = {
-		amp: '&',
-		lt: '<',
-		gt: '>',
-		quot: '"',
-		'#39': "'",
-	}
-	return value.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity: string) => entities[entity])
-}
+import type { CachedMetadata } from 'obsidian'
 
 function decodeGeneratedFigureSource(value: string): string | null {
 	try {
-		return decodeURIComponent(decodeHtmlAttribute(value))
+		return decodeURIComponent(value.replace(/&#39;/g, "'"))
 	} catch {
 		return null
 	}
 }
 
-interface LineRecord {
-	text: string
-	start: number
-	end: number
-}
-
-interface GeneratedFigureBlock {
-	start: number
-	end: number
-	source: string
-	alt: string
-	caption: string
-	width: number
-	text: string
-}
-
-function splitLines(value: string): LineRecord[] {
-	const records: LineRecord[] = []
-	const pattern = /([^\r\n]*)(\r\n|\n|\r|$)/g
-	let match: RegExpExecArray | null
-	while ((match = pattern.exec(value)) !== null) {
-		if (!match[0]) break
-		records.push({ text: match[1], start: match.index, end: match.index + match[1].length })
-	}
-	return records
-}
-
-function figureAt(lines: LineRecord[], index: number, value: string): GeneratedFigureBlock | null {
-	if (index + 3 >= lines.length || lines[index].text !== '<figure style="text-align: center;">' || lines[index + 3].text !== '</figure>') return null
-	const image = /^<img src="([^"]+)" alt="([^"]*)" style="width: ([1-9]\d?|100)%;">$/.exec(lines[index + 1].text)
-	const caption = /^<figcaption><b>Figure<\/b>\. ([^<]*)\.<\/figcaption>$/.exec(lines[index + 2].text)
-	if (!image || !caption) return null
-	return {
-		start: lines[index].start,
-		end: lines[index + 3].end,
-		source: image[1],
-		alt: image[2],
-		caption: caption[1],
-		width: Number(image[3]),
-		text: value.slice(lines[index].start, lines[index + 3].end),
-	}
-}
-
 function stemFromPath(path: string): string {
-	const segments = path.split('/')
-	const basename = segments[segments.length - 1]
+	const basename = path.slice(path.lastIndexOf('/') + 1)
 	const extensionStart = basename.lastIndexOf('.')
 	return extensionStart > 0 ? basename.slice(0, extensionStart) : basename
 }
 
-function isOwnedGeneratedFigure(block: GeneratedFigureBlock, expectedPath?: string, expectedStem?: string): boolean {
-	const decodedPath = decodeGeneratedFigureSource(block.source)
-	if (!decodedPath || decodedPath.endsWith('/') || (expectedPath !== undefined && decodedPath !== expectedPath)) return false
-	const stem = stemFromPath(decodedPath)
-	if (expectedStem !== undefined && stem !== expectedStem) return false
-	if (decodeHtmlAttribute(block.alt) !== stem || decodeHtmlAttribute(block.caption) !== stem.replace(/_/g, ' ')) return false
-	const lineEnding = block.text.includes('\r\n') ? '\r\n' : '\n'
-	return renderFigure({ src: decodedPath, stem, width: block.width }).replace(/\n/g, lineEnding) === block.text
+export function isFigureSection(type: string) {
+	return type === 'html' || type === 'blockquote'
 }
 
-function generatedFigures(value: string): GeneratedFigureBlock[] {
-	const lines = splitLines(value)
-	const blocks: GeneratedFigureBlock[] = []
-	let context = emptyMarkdownDocumentContext()
-	for (let index = 0; index < lines.length; index++) {
-		const line = lines[index].text
-		const nextContext = advanceMarkdownDocumentContext(context, line)
-		const contextStarted = !context.frontmatter && nextContext.frontmatter
-			|| context.fence === null && nextContext.fence !== null
-			|| !context.comment && nextContext.comment
-		if (context.frontmatter || context.fence !== null || context.comment || contextStarted) {
-			context = nextContext
-			continue
-		}
-		if (/^(?: {4}|\t)/.test(line)) {
-			context = nextContext
-			continue
-		}
-		const block = figureAt(lines, index, value)
-		context = nextContext
-		if (block) {
-			blocks.push(block)
-			index += 3
-		}
-	}
-	return blocks
+// The index sees a quote as one block, so only a quote with no code fence or HTML comment is read for figures.
+export function isPlainQuote(quote: string) {
+	return !/<!--|^> ?[ \t]*(?:```|~~~)/m.test(quote)
 }
 
-export function extractGeneratedFigurePaths(value: string): string[] {
-	const paths: string[] = []
-	for (const block of generatedFigures(value)) {
-		const path = decodeGeneratedFigureSource(block.source)
-		if (path !== null && isOwnedGeneratedFigure(block) && !paths.includes(path)) paths.push(path)
-	}
-	return paths
+export function isStandaloneQuote(before: string, after: string, prefix: string) {
+	const blank = [...prefix.replace(/ /g, '')].join(' ?') + ' *'
+	const startsParagraph = !before || new RegExp(`(?:^|\\n)${blank}\\r?\\n$`).test(before)
+	const endsParagraph = /^[ \t]*(?:\r?\n)?$/.test(after) || new RegExp(`^[ \\t]*\\r?\\n${blank}(?:\\r?\\n|$)`).test(after)
+	return startsParagraph && endsParagraph
 }
 
-export function replaceGeneratedFigures(
-	value: string,
-	oldPath: string,
-	newPath: string,
-	oldStem: string,
-	newStem: string,
-): string {
-	const replacements: Array<{ start: number; end: number; text: string }> = []
-	for (const block of generatedFigures(value)) {
-		if (!isOwnedGeneratedFigure(block, oldPath, oldStem)) continue
-		const lineEnding = block.text.includes('\r\n') ? '\r\n' : '\n'
-		replacements.push({
-			start: block.start,
-			end: block.end,
-			text: renderFigure({ src: newPath, stem: newStem, width: block.width }).replace(/\n/g, lineEnding),
-		})
+export function indexedFigures(text: string, cache: CachedMetadata | null | undefined) {
+	const figures: Array<{ start: number; end: number; path: string; width: number; separator: string }> = []
+	for (const section of cache?.sections ?? []) {
+		if (!isFigureSection(section.type)) continue
+		const start = section.position.start.offset
+		const html = text.slice(start, section.position.end.offset)
+		if (section.type === 'blockquote' && !isPlainQuote(html)) continue
+		// The captured separator repeats the first line's exact quote prefix on the other three lines.
+		const pattern = /^((?:> ?)?)<figure [^\r\n]*(\r?\n\1)<img src="([^"\r\n]+)" alt="[^"\r\n]*" style="width: ([1-9]\d?|100)%;">\2[^\r\n]*\2<\/figure>(?=[ \t]*(?:\r?\n|$))/gm
+		for (const figure of html.matchAll(pattern)) {
+			const [block, prefix, separator, source, percent] = figure
+			if (Boolean(prefix) !== (section.type === 'blockquote')) continue
+			if (prefix) {
+				if (!isStandaloneQuote(html.slice(0, figure.index), html.slice(figure.index + block.length), prefix)) continue
+			} else if (html.lastIndexOf('<!--', figure.index) > html.lastIndexOf('-->', figure.index)) continue
+			const path = decodeGeneratedFigureSource(source)
+			if (!path || path.endsWith('/')) continue
+			const width = Number(percent)
+			if (prefix + renderFigure({ src: path, stem: stemFromPath(path), width }).replace(/\n/g, separator) !== block) continue
+			const offset = start + figure.index
+			figures.push({ start: offset + prefix.length, end: offset + block.length, path, width, separator })
+		}
 	}
-	let result = value
-	for (let index = replacements.length - 1; index >= 0; index--) {
-		const replacement = replacements[index]
-		result = `${result.slice(0, replacement.start)}${replacement.text}${result.slice(replacement.end)}`
-	}
-	return result
+	return figures
 }

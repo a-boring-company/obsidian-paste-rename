@@ -1,12 +1,12 @@
 {
 	"name": "obsidian-paste-rename",
-	"version": "2.0.1",
+	"version": "2.1.0",
 	"description": "Rename pasted images and other attachments in Obsidian.",
 	"main": "main.js",
 	"scripts": {
 		"start": "node esbuild.config.mjs",
 		"build": "tsc -noEmit -skipLibCheck && BUILD_ENV=production node esbuild.config.mjs && cp manifest.json attachment-types.default.json build && rm -f build/attachment-types.json",
-		"lint": "npm exec -- eslint src tests",
+		"lint": "npm exec -- eslint --max-warnings=0 src tests",
 		"typecheck": "tsc --noEmit --skipLibCheck",
 		"test": "vitest run",
 		"coverage": "vitest run --coverage",
@@ -15,7 +15,7 @@
 		"release": "npm run build && gh release create ${npm_package_version} build/main.js build/styles.css build/manifest.json build/attachment-types.default.json"
 	},
 	"engines": {
-		"node": ">=24 <25"
+		"node": ">=26 <27"
 	},
 	"repository": {
 		"type": "git",
@@ -35,19 +35,18 @@
 	"license": "MIT",
 	"devDependencies": {
 		"@eslint/js": "10.0.1",
-		"@types/node": "24.13.3",
-		"@vitest/coverage-v8": "4.1.11",
-		"builtin-modules": "5.3.0",
+		"@types/node": "26.6.11",
+		"@vitest/coverage-v8": "5.1.2",
+		"builtin-modules": "5.5.0",
 		"esbuild": "0.28.2",
-		"eslint": "10.8.1",
-		"globals": "17.11.0",
-		"obsidian": "1.13.1",
-		"tslib": "2.8.1",
+		"eslint": "10.15.0",
+		"globals": "17.14.0",
+		"obsidian": "1.14.4",
+		"tslib": "2.9.1",
 		"typescript": "6.0.3",
-		"typescript-eslint": "8.67.0",
-		"vitest": "4.1.11"
+		"typescript-eslint": "8.74.0",
+		"vitest": "5.1.2"
 	},
-	"dependencies": {},
 	"allowScripts": {
 		"esbuild@0.28.2": true
 	}

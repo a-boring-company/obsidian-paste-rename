@@ -2,19 +2,11 @@
 
 This repository maintains Paste Rename, the successor to [Paste image rename](https://github.com/reorx/obsidian-paste-image-rename).
 
-Version 2.0.0 targets Obsidian 1.1.1 or newer; batch synchronization relies on its atomic `Vault.process` and metadata-cache changed-event APIs.
-
-## Repository map
-
-- `src/main.ts`: lifecycle, rename flow, settings, and commands
-- `src/template.ts`: filename templates
-- `src/batch.ts`: batch rename flow
-- `manifest.json`: plugin identity and compatibility
-- `versions.json`: release compatibility map
+Paste Rename requires Obsidian 1.4.0 or newer. Batch renames use Obsidian's native link updates and `Vault.process` for figures.
 
 ## Develop
 
-Use Node.js 24 (`.nvmrc`) and the committed lockfile.
+Use Node.js 26 (`>=26 <27`, selected by `.nvmrc`) and the committed lockfile.
 
 ```bash
 npm ci
@@ -41,7 +33,7 @@ npm ls --depth=0
 git diff --check
 ```
 
-`npm run check` runs zero-warning linting for `src` and `tests`, TypeScript checking, Vitest, V8 coverage with 100% statements/branches/functions/lines for the extracted core, and the production build. Test changed behaviour in a disposable vault as well: verify image figures, Markdown mode, attachment allowlists, ignored extensions, in-place directories, popup batch choices, rename failures, and delayed embed insertion. A passing local check does not replace Obsidian UAT.
+`npm run check` runs zero-warning linting for `src` and `tests`, TypeScript checking, Vitest, V8 coverage with 100% statements/branches/functions/lines across the source, with the rename dialog, batch dialog, and settings tab excluded, and the production build. Test changed behaviour in a disposable vault as well: verify image figures, Markdown mode, attachment allowlists, ignored extensions, in-place directories, popup batch choices, rename failures, and delayed embed insertion. A passing local check does not replace Obsidian UAT.
 
 Before handoff, inspect the complete `origin/main...HEAD` diff and all committed, staged, unstaged, and untracked files.
 
