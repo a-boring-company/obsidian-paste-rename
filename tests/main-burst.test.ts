@@ -1292,6 +1292,30 @@ it('retargets a closed figure note when its first index arrives after the drain 
 	}
 })
 
+it.each(['a written figure is not indexed yet', 'its image type is no longer allowed'] as const)('retargets a closed figure note when %s', async scenario => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
+	const { app, files: [file], plugin } = harness
+	const otherText = addClosedFigureNote(app)
+	const [, note] = app.vault.getMarkdownFiles()
+	const events = await registerDownloadEvents(harness)
+	const { getFileCache } = app.metadataCache
+	const stale = scenario === 'a written figure is not indexed yet'
+	const cache = vi.spyOn(app.metadataCache, 'getFileCache').mockImplementation(target => stale && target === note ? { sections: [] } : getFileCache(target))
+	if (stale) events.modify(note)
+	else plugin.attachmentTypes.images = plugin.attachmentTypes.images.filter(extension => extension !== 'png')
+	vi.useFakeTimers()
+	try {
+		await app.fileManager.renameFile(file, 'assets/new.png')
+		await vi.advanceTimersByTimeAsync(100)
+		cache.mockRestore()
+		if (stale) events.changed(note, otherText())
+		await vi.advanceTimersByTimeAsync(0)
+		expect(otherText()).toBe(sharedFigure('new'))
+	} finally {
+		vi.useRealTimers()
+	}
+})
+
 it('retargets a figure in a closed note once its link update is indexed, including moves queued during the wait', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
 	const { app, sourceFile, files } = harness
@@ -1940,7 +1964,8 @@ it.each([false, true])('renames successfully and preserves its Markdown link if 
 	expect(harness.diskContent()).toBe('![[assets/source.png]]')
 	expect(noticeMessages).toEqual(unloaded
 		? ['Renamed old.png to source.png']
-		: ['Renamed old.png to source.png', 'Could not update attachment figures'])
+		// The retarget pass and the conversion each report their failed write.
+		: ['Renamed old.png to source.png', 'Could not update attachment figures', 'Could not update attachment figures'])
 })
 
 it.each([

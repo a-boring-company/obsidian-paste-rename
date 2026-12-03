@@ -113,8 +113,9 @@ export default class PasteRenamePlugin extends Plugin {
 				pending.clear()
 				for (const note of vault.getMarkdownFiles()) {
 					try {
+						// A missing index, or a write not indexed yet, may hide a figure, so only a current index without HTML is skipped.
 						const cache = metadataCache.getFileCache(note)
-						if (cache && !hasHtml(cache)) continue
+						if (cache && !hasHtml(cache) && !this.noteIndexes.has(note)) continue
 						await this.processIndexedNote(note, true, (text, cache) => {
 							for (const { path, start, end, width } of indexedFigures(text, cache).sort((a, b) => b.start - a.start)) {
 								const target = moves.get(path)
@@ -143,9 +144,8 @@ export default class PasteRenamePlugin extends Plugin {
 			return draining ??= Promise.resolve().then(run)
 		}
 		this.registerEvent(vault.on('rename', (file, oldPath) => {
-			if (!(file instanceof TFile)) return
-			const oldExtension = /\.([^./]+)$/.exec(oldPath)?.[1]
-			if (!isImageExtension(file.extension, this.attachmentTypes) && !isImageExtension(oldExtension, this.attachmentTypes)) return
+			// A figure made before an image type left the allowlist still needs its moves.
+			if (!(file instanceof TFile) || file.extension === 'md') return
 			if (!pending.has(oldPath)) pending.set(oldPath, file)
 			if (draining) return
 			clearTimeout(timer)
