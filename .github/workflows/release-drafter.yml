@@ -32,7 +32,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: read
-    uses: a-boring-company/.github/.github/workflows/release-drafter.yml@main
+    uses: a-boring-company/.github/.github/workflows/release-drafter.yml@v0.2.0
     with:
       # Obsidian requires the release tag to equal the manifest version, with no prefix.
       tag-prefix: ''
