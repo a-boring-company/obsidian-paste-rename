@@ -15,7 +15,7 @@
 		"release": "npm run build && gh release create ${npm_package_version} build/main.js build/styles.css build/manifest.json build/attachment-types.default.json"
 	},
 	"engines": {
-		"node": ">=24 <25"
+		"node": ">=26 <27"
 	},
 	"repository": {
 		"type": "git",
@@ -35,7 +35,7 @@
 	"license": "MIT",
 	"devDependencies": {
 		"@eslint/js": "10.0.1",
-		"@types/node": "24.19.4",
+		"@types/node": "26.6.11",
 		"@vitest/coverage-v8": "5.1.2",
 		"builtin-modules": "5.5.0",
 		"esbuild": "0.28.2",
@@ -47,7 +47,6 @@
 		"typescript-eslint": "8.74.0",
 		"vitest": "5.1.2"
 	},
-	"dependencies": {},
 	"allowScripts": {
 		"esbuild@0.28.2": true
 	}

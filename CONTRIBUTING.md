@@ -6,7 +6,7 @@ Paste Rename requires Obsidian 1.1.1 or newer. Batch renames use Obsidian's nati
 
 ## Develop
 
-Use Node.js 24 (`>=24 <25`, selected by `.nvmrc`) and the committed lockfile.
+Use Node.js 26 (`>=26 <27`, selected by `.nvmrc`) and the committed lockfile.
 
 ```bash
 npm ci

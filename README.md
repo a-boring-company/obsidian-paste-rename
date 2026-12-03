@@ -66,7 +66,7 @@ Back up `data.json` before copying it.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for Node 24 commands, validation, and release rules.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for Node 26 commands, validation, and release rules.
 
 ## Licence
 
