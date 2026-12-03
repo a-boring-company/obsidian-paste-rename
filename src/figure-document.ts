@@ -15,26 +15,28 @@ function stemFromPath(path: string): string {
 	return extensionStart > 0 ? basename.slice(0, extensionStart) : basename
 }
 
+export function isFigureSection(type: string) {
+	return type === 'html' || type === 'blockquote'
+}
+
 export function indexedFigures(text: string, cache: CachedMetadata | null | undefined) {
-	const figures: Array<{ start: number; end: number; path: string; width: number }> = []
+	const figures: Array<{ start: number; end: number; path: string; width: number; separator: string }> = []
 	for (const section of cache?.sections ?? []) {
-		if (section.type !== 'html') continue
+		if (!isFigureSection(section.type)) continue
 		const start = section.position.start.offset
 		const html = text.slice(start, section.position.end.offset)
-		// One section can hold several figures and other HTML, so each figure is matched on its own four lines,
-		// outside any comment.
-		for (const figure of html.matchAll(/^<figure [^\r\n]*\r?\n[^\r\n]*\r?\n[^\r\n]*\r?\n<\/figure>(?=[ \t]*(?:\r?\n|$))/gm)) {
+		// The captured separator repeats the first line's exact quote prefix on the other three lines.
+		const pattern = /^((?:> ?)*)<figure [^\r\n]*(\r?\n\1)<img src="([^"\r\n]+)" alt="[^"\r\n]*" style="width: ([1-9]\d?|100)%;">\2[^\r\n]*\2<\/figure>(?=[ \t]*(?:\r?\n|$))/gm
+		for (const figure of html.matchAll(pattern)) {
+			const [block, prefix, separator, source, percent] = figure
+			if (Boolean(prefix) !== (section.type === 'blockquote')) continue
 			if (html.lastIndexOf('<!--', figure.index) > html.lastIndexOf('-->', figure.index)) continue
-			const block = figure[0]
-			const offset = start + figure.index
-			const image = /^<figure style="text-align: center;">\r?\n<img src="([^"]+)" alt="[^"]*" style="width: ([1-9]\d?|100)%;">/.exec(block)
-			if (!image) continue
-			const path = decodeGeneratedFigureSource(image[1])
+			const path = decodeGeneratedFigureSource(source)
 			if (!path || path.endsWith('/')) continue
-			const width = Number(image[2])
-			const lineEnding = block.includes('\r\n') ? '\r\n' : '\n'
-			if (renderFigure({ src: path, stem: stemFromPath(path), width }).replace(/\n/g, lineEnding) !== block) continue
-			figures.push({ start: offset, end: offset + block.length, path, width })
+			const width = Number(percent)
+			if (prefix + renderFigure({ src: path, stem: stemFromPath(path), width }).replace(/\n/g, separator) !== block) continue
+			const offset = start + figure.index
+			figures.push({ start: offset + prefix.length, end: offset + block.length, path, width, separator })
 		}
 	}
 	return figures

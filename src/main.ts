@@ -22,7 +22,7 @@ import { renderFigure } from './figure';
 import { normalizeFilenameStem } from './filename';
 import { sniffImageExtension } from './image-extension';
 import { applyBatchChoice, createBatchChoiceState } from './batch-state';
-import { indexedFigures } from './figure-document';
+import { indexedFigures, isFigureSection } from './figure-document';
 import { resolveImageOutput } from './settings-compat';
 import { createSerializedWriteQueue } from './write-queue';
 
@@ -90,9 +90,9 @@ export default class PasteRenamePlugin extends Plugin {
 		const { vault, metadataCache } = this.app
 		const pending = new Map<string, TFile>()
 		let draining: Promise<void> | undefined
-		const hasHtml = (cache: CachedMetadata) => cache.sections?.some(({ type }) => type === 'html')
+		const hasFigureSection = (cache: CachedMetadata) => cache.sections?.some(({ type }) => isFigureSection(type))
 		const changed = metadataCache.on('changed', (file, data, cache) => {
-			if (((pending.size || draining) && hasHtml(cache)) || this.getOpenMarkdownView(file)) this.noteIndexes.set(file, { text: data, cache })
+			if (((pending.size || draining) && hasFigureSection(cache)) || this.getOpenMarkdownView(file)) this.noteIndexes.set(file, { text: data, cache })
 			else this.noteIndexes.delete(file)
 			this.wakeIndexWaiters()
 			this.wakePendingFiles(file, data)
@@ -113,15 +113,15 @@ export default class PasteRenamePlugin extends Plugin {
 				pending.clear()
 				for (const note of vault.getMarkdownFiles()) {
 					try {
-						// A missing index, or a write not indexed yet, may hide a figure, so only a current index without HTML is skipped.
+						// A missing index, or a write not indexed yet, may hide a figure, so only a current index without figure sections is skipped.
 						const cache = metadataCache.getFileCache(note)
-						if (cache && !hasHtml(cache) && !this.noteIndexes.has(note)) continue
+						if (cache && !hasFigureSection(cache) && !this.noteIndexes.has(note)) continue
 						await this.processIndexedNote(note, true, (text, cache) => {
-							for (const { path, start, end, width } of indexedFigures(text, cache).sort((a, b) => b.start - a.start)) {
+							for (const { path, start, end, width, separator } of indexedFigures(text, cache).sort((a, b) => b.start - a.start)) {
 								const target = moves.get(path)
 								if (!target) continue
 								const figure = renderFigure({ ...target, width })
-								text = text.slice(0, start) + (text.slice(start, end).includes('\r\n') ? figure.replace(/\n/g, '\r\n') : figure) + text.slice(end)
+								text = text.slice(0, start) + figure.replace(/\n/g, separator) + text.slice(end)
 							}
 							return text
 						})
@@ -432,7 +432,7 @@ export default class PasteRenamePlugin extends Plugin {
 			await this.processIndexedNote(sourceFile, false, (text, cache) => {
 				if (this.unloaded || this.settings.imageOutput !== 'html') return text
 				const replacements: Array<{ start: number; end: number; value: string }> = []
-				const paragraphs = (cache.sections ?? []).filter(section => section.type === 'paragraph')
+				const sections = (cache.sections ?? []).filter(({ type }) => type === 'paragraph' || type === 'blockquote')
 				const wrappers = new Map(findReferenceOccurrences(text).filter(reference => reference.outerLink)
 					.map(reference => [reference.start, reference.outerLink]))
 				for (const { original, position, link } of cache.embeds ?? []) {
@@ -447,11 +447,12 @@ export default class PasteRenamePlugin extends Plugin {
 					}
 					const from = outer?.start ?? start
 					const to = outer?.end ?? end
-					if (!paragraphs.some(({ position }) => position.start.offset <= from && to <= position.end.offset)) continue
+					const section = sections.find(({ position }) => position.start.offset <= from && to <= position.end.offset)
+					if (!section) continue
 					const file = this.resolveAttachment(sourceFile, link)
 					if (!file || !files.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-					const value = attachmentFigureReplacement(text, from, to, figure)
+					const value = attachmentFigureReplacement(text, from, to, figure, section.type === 'blockquote')
 					if (value !== null) replacements.push({ start: from, end: to, value })
 				}
 				return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>

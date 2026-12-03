@@ -19,7 +19,7 @@ it.each([
 	const text = prefix + body + '\r\n'
 	const offset = prefix.length
 	const cache = section('html', offset, text.length)
-	expect(indexedFigures(text, cache)).toEqual([{ start: offset, end: offset + body.length, path, width: 50 }])
+	expect(indexedFigures(text, cache)).toEqual([{ start: offset, end: offset + body.length, path, width: 50, separator: '\r\n' }])
 })
 
 it.each([
@@ -33,8 +33,8 @@ it.each([
 	const second = renderFigure({ src: 'assets/old.png', stem: 'old', width: 90 }).replace(/\n/g, lineEnding)
 	const text = first + between + second
 	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([
-		{ start: 0, end: first.length, path: 'assets/old.png', width: 40 },
-		{ start: text.length - second.length, end: text.length, path: 'assets/old.png', width: 90 },
+		{ start: 0, end: first.length, path: 'assets/old.png', width: 40, separator: lineEnding },
+		{ start: text.length - second.length, end: text.length, path: 'assets/old.png', width: 90, separator: lineEnding },
 	])
 })
 
@@ -44,7 +44,7 @@ it.each([
 ])('identifies a canonical figure next to one with %s in the same HTML section', (_label, change) => {
 	const first = renderFigure({ src: 'assets/old.png', stem: 'old', width: 40 })
 	const text = first + '\n' + change(renderFigure({ src: 'assets/old.png', stem: 'old', width: 90 }))
-	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([{ start: 0, end: first.length, path: 'assets/old.png', width: 40 }])
+	expect(indexedFigures(text, section('html', 0, text.length))).toEqual([{ start: 0, end: first.length, path: 'assets/old.png', width: 40, separator: '\n' }])
 })
 
 it.each(['code', 'yaml', 'list', 'blockquote'])('ignores canonical-looking figures when indexed in a %s section', type => {

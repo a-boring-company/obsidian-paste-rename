@@ -64,12 +64,13 @@ function cachedMetadataFor(text: string): { cache: CachedMetadata } {
 	const frontmatterLinks: NonNullable<CachedMetadata['frontmatterLinks']> = []
 	const links: NonNullable<CachedMetadata['links']> = []
 	const sections: NonNullable<CachedMetadata['sections']> = []
-	const blocks = /<!--[^]*?-->|<figure [^]*?<\/figure>|^(?: {0,3}```| {0,3}~~~)[^]*?^(?: {0,3}```| {0,3}~~~)[^\n]*|^---\r?\n[^]*?^---$|[^\n]+/gm
+	const blocks = /<!--[^]*?-->|<figure [^]*?<\/figure>|^(?: {0,3}```| {0,3}~~~)[^]*?^(?: {0,3}```| {0,3}~~~)[^\n]*|^---\r?\n[^]*?^---$|^>[^\n]*(?:\n>[^\n]*)*|[^\n]+/gm
 	for (const block of text.matchAll(blocks)) {
 		const value = block[0]
 		const type = /^(?:<!--|<figure )/.test(value) ? 'html'
 			: /^(?: {4}|\t|```|~~~)/.test(value) ? 'code'
 			: value.startsWith('---\n') ? 'yaml'
+			: /^> \[!\w+\]/.test(value) ? 'callout'
 			: /^- /.test(value) ? 'list' : /^>/.test(value) ? 'blockquote' : 'paragraph'
 		const position = positionIn(text, block.index, block.index + value.length)
 		sections.push({ type, position })
@@ -691,6 +692,32 @@ it('renames a live ordinary attachment link after indexing', async () => {
 })
 
 it.each([
+	['> ', '\n', '[![alt](assets/Trump.webp)](https://substackcdn.com/image/full.jpeg)'],
+	['> ', '\r\n', '[![alt](assets/Trump.webp)](https://substackcdn.com/image/full.jpeg)'],
+	['> > ', '\n', '![[assets/Trump.webp]]'],
+])('converts %j blockquote images with %j endings and preserves the callout', async (prefix, eol, embed) => {
+	const path = 'assets/Trump.webp'
+	const callout = ['> [!note]', '> ' + embed].join(eol)
+	const content = [callout, '', prefix + embed, prefix + 'credit'].join(eol)
+	const harness = createBurstProductionHarness({ filePaths: [path], content })
+	await runCreateBurst(harness, harness.files, false)
+
+	const figure = renderFigure({ src: path, stem: 'Trump' }).split('\n').map(line => prefix + line)
+	expect(harness.diskContent()).toBe([callout, '', ...figure, prefix, prefix + 'credit'].join(eol))
+})
+
+it('keeps quoted prose, indentation and table cells, and reuses an existing quoted blank line', async () => {
+	const embed = '![[assets/photo.png]]'
+	const surrounding = [`>   ${embed}`, `> Look: ${embed}`, `> ${embed} text`, `> ${embed} | cell`]
+	const content = [`> ${embed}`, '> ', ...surrounding, `>${embed}`].join('\n')
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content })
+	await runCreateBurst(harness, harness.files, false)
+
+	const figure = renderFigure({ src: 'assets/photo.png', stem: 'photo' })
+	expect(harness.diskContent()).toBe([figure.replace(/^/gm, '> '), '> ', ...surrounding, figure.replace(/^/gm, '>')].join('\n'))
+})
+
+it.each([
 	['extra label text', '[![](assets/photo.png) caption](https://example.invalid/full.png)'],
 	['a multiline label', '[\n![](assets/photo.png)](https://example.invalid/full.png)'],
 	['a multiline destination', '[![](assets/photo.png)](\nhttps://example.invalid/full.png)'],
@@ -976,10 +1003,10 @@ describe('attachment bursts', () => {
 		['relative Markdown with encoded spaces', 'notes/deep/topic.md', '![image](../../assets/photo%20space.png)', '../../assets/photo space.png'],
 		['angle-bracket Markdown with encoded spaces', 'notes/topic.md', '![image](<assets/photo%20space.png>)', 'assets/photo space.png'],
 		['absolute Wikilink', 'notes/topic.md', '![[/assets/image.png]]', '/assets/image.png'],
-	] as const)('converts a cancelled %s embed only at the top level', async (_label, sourcePath, generatedLink, destination) => {
+	] as const)('converts a cancelled %s embed while preserving excluded containers', async (_label, sourcePath, generatedLink, destination) => {
 		const filePath = `assets/${destination.split('/').pop()}`
 		const excluded = [
-			`- ${generatedLink}`, `> ${generatedLink}`, '',
+			`- ${generatedLink}`, '> [!note]', `> ${generatedLink}`, '',
 			`    ${generatedLink}`, '', '```md', generatedLink, '```', '',
 		].join('\n')
 		const content = `${excluded}\n${generatedLink}`
@@ -1197,12 +1224,13 @@ function addClosedFigureNote(app: App, content = sharedFigure('old')) {
 	return () => content
 }
 
-it('retargets a generated figure of the renamed image in another note', async () => {
+it.each(['', '> > '])('retargets a generated figure with prefix %j in a closed note', async prefix => {
+	const body = (stem: string) => sharedFigure(stem).split('\n').map(line => prefix + line).join('\r\n')
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
-	const otherText = addClosedFigureNote(harness.app, `Shared image\n\n${sharedFigure('old')}\n`)
+	const otherText = addClosedFigureNote(harness.app, `Shared image\n\n${body('old')}\n`)
 	const events = await registerDownloadEvents(harness)
 	events.runCommand(instantBatchCommand)
-	await vi.waitFor(() => expect(otherText()).toBe(`Shared image\n\n${sharedFigure('source')}\n`))
+	await vi.waitFor(() => expect(otherText()).toBe(`Shared image\n\n${body('source')}\n`))
 	expect(harness.diskContent()).toBe(sharedFigure('source'))
 })
 
@@ -1413,6 +1441,13 @@ it('uses the next duplicate number across filename cases', async () => {
 
 	expect(file.path).toBe('assets/source-4.png')
 	expect(diskContent()).toBe('![[assets/source-4.png]]')
+})
+
+it('lists only the canonical uncommented figure in a blockquote during the batch scan', async () => {
+	const quoted = (stem: string) => sharedFigure(stem).replace(/^/gm, '>>')
+	const content = [quoted('edited').replace('>><img', '> <img'), '>> <!--', quoted('hidden'), '>> -->', quoted('old')].join('\n')
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/edited.png', 'assets/hidden.png'], content })
+	expect(await harness.plugin.scanBatchAttachments(harness.view, harness.sourceFile)).toEqual([harness.files[0]])
 })
 
 it('updates generated figures at their exact vault paths in Markdown mode', async () => {
