@@ -41,6 +41,6 @@ Before handoff, inspect the complete `origin/main...HEAD` diff and all committed
 
 Keep `package.json`, `manifest.json`, and `versions.json` versions aligned. `npm version <version>` updates release metadata.
 
-Each merge to `main` runs Release Drafter, which updates a draft release named and tagged with the `manifest.json` version and attaches the build files. Publish the draft after the workflow succeeds. Rerun the workflow if it fails.
+Each merge to `main` runs Release Drafter, which updates a draft release named and tagged with the `manifest.json` version and attaches the build files. Publish the draft after the workflow succeeds for the latest `main` commit. If that run fails, rerun it; an older run would attach older build files.
 
 Do not version, release, merge, or force-push without explicit authorisation.
