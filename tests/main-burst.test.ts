@@ -2008,7 +2008,15 @@ it.each([
 	const filePaths = ['assets/source.webp', 'assets/source.png', 'assets/source.pdf']
 	const [webp, png, pdf] = filePaths
 	const quoted = `> \n> [![alt](${webp})](https://substackcdn.com/image/full.jpeg)\n> `
-	const unchanged = `Look: ![[${png}]]\n\n![[${pdf}]]`
+	const linked = (path: string) => `[![alt](${path})](https://example.com/full.png)`
+	const unchanged = [
+		`Look: ![[${png}]]`,
+		`![[${pdf}]]`,
+		`![[${png}]]![[${png}]]`,
+		`![[${png}]] ![](${webp})`,
+		linked(png) + linked(webp),
+		`> ![[${png}]]![[${webp}]]`,
+	].join('\n\n')
 	const content = [quoted, `![[${png}]]`, unchanged].join('\n\n')
 	const harness = createBurstProductionHarness({ filePaths, content, imageOutput })
 	const rename = vi.spyOn(harness.app.fileManager, 'renameFile')
