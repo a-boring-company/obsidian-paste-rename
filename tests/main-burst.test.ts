@@ -1977,14 +1977,14 @@ it.each([false, true])('keeps attachments pending after a create-path save failu
 	expect(harness.diskContent()).toBe(unloaded ? '![[assets/old.png]]' : '![[assets/source.png]]')
 })
 
-it('uses the default figure width when persisted settings contain an invalid width', async () => {
+it('uses defaults when persisted settings contain an invalid width or a delimiter that file names drop', async () => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
 	const events = await registerDownloadEvents(harness, true, () => {
-		Object.assign(harness.plugin, { loadData: async () => ({ imageOutput: 'html', imageWidth: 'invalid' }) })
+		Object.assign(harness.plugin, { loadData: async () => ({ imageOutput: 'html', imageWidth: 'invalid', dupNumberDelimiter: '+', dupNumberAlways: true }) })
 	})
 	events.runCommand(instantBatchCommand)
 	await settle()
-	expect(harness.diskContent()).toBe(renderFigure({ src: 'assets/source.png', stem: 'source', width: 80 }))
+	expect(harness.diskContent()).toBe(renderFigure({ src: 'assets/source-1.png', stem: 'source-1', width: 80 }))
 })
 
 it.each(['before preview', 'during save', 'during read', 'before confirmation', 'removed embed', 'empty replacement'] as const)(

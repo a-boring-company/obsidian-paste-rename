@@ -2,8 +2,8 @@ import { App, Notice, PluginSettingTab, Setting } from 'obsidian'
 import type PasteRenamePlugin from './main'
 import type { PluginSettings } from './main'
 import { applyAttachmentTypeSnapshot } from './attachment-type-state'
+import { duplicateDelimiter } from './naming'
 import { cloneAttachmentTypeConfig, DEFAULT_ATTACHMENT_TYPE_CONFIG, parseAttachmentTypeConfig, parseAttachmentTypeTextarea } from './attachment-types'
-const filenameNotAllowedChars = /[^\p{L}0-9~`!@$&*()\-_=+{};'",<.>? ]/ug
 
 const imageNamePatternDesc = `
 The pattern indicates how the new name should be generated.
@@ -97,11 +97,11 @@ export class SettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Duplicate number delimiter')
-			.setDesc(`The delimiter to generate the number prefix/suffix for duplicated names. For example, if the value is "-", the suffix will be like "-1", "-2", "-3", and the prefix will be like "1-", "2-", "3-". Only characters that are valid in file names are allowed.`)
+			.setDesc(`The delimiter to generate the number prefix/suffix for duplicated names. For example, if the value is "-", the suffix will be like "-1", "-2", "-3", and the prefix will be like "1-", "2-", "3-". Use "-", "_" or "."; any other value uses "-", because file name cleaning removes other characters.`)
 			.addText(text => text
 				.setValue(this.plugin.settings.dupNumberDelimiter)
 				.onChange(async (value) => {
-					this.plugin.settings.dupNumberDelimiter = value.replace(filenameNotAllowedChars, '').trim() || '-';
+					this.plugin.settings.dupNumberDelimiter = duplicateDelimiter(value);
 					await this.plugin.saveData(this.plugin.settings);
 				}
 			));

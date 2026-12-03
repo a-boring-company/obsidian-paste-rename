@@ -24,6 +24,12 @@ export function generateNewName(app: App, settings: PluginSettings, activeFile: 
 	}
 }
 
+// A numbered name must survive file name cleaning, so the delimiter is one of the characters it keeps.
+export function duplicateDelimiter(value: unknown): string {
+	const delimiter = typeof value === 'string' ? value.trim() : ''
+	return delimiter === '_' || delimiter === '.' ? delimiter : '-'
+}
+
 export function deduplicateNewName(settings: PluginSettings, stem: string, extension: string, file: TFile): string {
 	const suffix = extension ? `.${extension}` : ''
 	const newName = stem + suffix

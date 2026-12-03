@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { App, CachedMetadata, TFile } from 'obsidian'
 import { DEFAULT_SETTINGS } from '../src/main'
-import { deduplicateNewName, generateNewName, matchBatchName } from '../src/naming'
+import { deduplicateNewName, duplicateDelimiter, generateNewName, matchBatchName } from '../src/naming'
 import { TFile as MockTFile } from './mocks/obsidian'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -56,6 +56,11 @@ it('keeps a numbered name that already belongs to the target series', () => {
 	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'webp', png)).toBe('photo-3.webp')
 	expect(deduplicateNewName({ ...DEFAULT_SETTINGS, dupNumberAlways: true }, 'photo', 'webp', first)).toBe('photo-1.webp')
 	expect(deduplicateNewName({ ...DEFAULT_SETTINGS, dupNumberAlways: true }, 'photo-1', 'webp', first)).toBe('photo-1.webp')
+})
+
+it('keeps only duplicate delimiters that file name cleaning keeps', () => {
+	expect(['-', '_', '.', ' _ ', '+', ' ', '__', '~', '', undefined].map(duplicateDelimiter))
+		.toEqual(['-', '_', '.', '_', '-', '-', '-', '-', '-', '-'])
 })
 
 it('prefixes the next number for extensionless attachments when numbering is mandatory', () => {

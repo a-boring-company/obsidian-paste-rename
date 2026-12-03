@@ -4,7 +4,7 @@ import type { CachedMetadata } from 'obsidian'
 import { ImageBatchRenameModal } from './batch';
 import { renameInPlace } from './attachment-path';
 import { attachmentFigureReplacement } from './attachment-reference';
-import { deduplicateNewName, generateNewName } from './naming'
+import { deduplicateNewName, duplicateDelimiter, generateNewName } from './naming'
 import { ImageRenameModal, ModalChoice } from './rename-modal'
 import { SettingTab } from './settings-tab'
 import { AttachmentTypeUserSource, chooseAttachmentTypeConfig } from './attachment-type-files';
@@ -675,6 +675,7 @@ export default class PasteRenamePlugin extends Plugin {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, stored)
 		this.settings.imageOutput = resolveImageOutput(stored, DEFAULT_SETTINGS.imageOutput)
 		if (typeof this.settings.imageWidth !== 'number' || !Number.isFinite(this.settings.imageWidth)) this.settings.imageWidth = DEFAULT_SETTINGS.imageWidth
+		this.settings.dupNumberDelimiter = duplicateDelimiter(this.settings.dupNumberDelimiter)
 		this.compileExcludePattern()
 	}
 }
