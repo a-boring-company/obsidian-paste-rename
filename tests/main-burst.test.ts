@@ -2012,7 +2012,7 @@ it.each([instantBatchCommand, patternBatchCommand])('%s converts already-named i
 		`> ![[${png}]]![[${webp}]]`,
 		`![[${png}]] ![second][two]`,
 		`![[${png}]]![](https://example.com/remote.png)`,
-		`![[${png}]]![[${pdf}]]`,
+		`![[${png}]]![[${pdf}]]![[${png}]]`,
 		`![[${png}]] ![](${webp}) with text`,
 		`![[${png}]] [![](${webp})](https://example.com/page)`,
 		`[two]: ${webp}`,
