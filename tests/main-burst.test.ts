@@ -694,7 +694,7 @@ it('renames a live ordinary attachment link after indexing', async () => {
 it.each([
 	['> ', '\n', '[![alt](assets/Trump.webp)](https://substackcdn.com/image/full.jpeg)'],
 	['> ', '\r\n', '[![alt](assets/Trump.webp)](https://substackcdn.com/image/full.jpeg)'],
-	['> > ', '\n', '![[assets/Trump.webp]]'],
+	['>', '\n', '![[assets/Trump.webp]]'],
 ])('converts %j blockquote images with %j endings and preserves the callout', async (prefix, eol, embed) => {
 	const path = 'assets/Trump.webp'
 	const callout = ['> [!note]', '> ' + embed].join(eol)
@@ -723,6 +723,9 @@ it.each([
 	['list continuation', '> - Evidence\n> ![[assets/photo.png]]'],
 	['preceding text', '> text\n> ![[assets/photo.png]]'],
 	['different quote depth', '>\n> > ![[assets/photo.png]]'],
+	['nested quote', '> >\n> > ![[assets/photo.png]]\n> >'],
+	['code fence in the quote', '> ~~~\n> code\n> ~~~\n>\n> ![[assets/photo.png]]'],
+	['comment in the quote', '> <!-- note -->\n>\n> ![[assets/photo.png]]'],
 ])('preserves quoted Markdown with %s', async (_label, content) => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content })
 	const { cache } = cachedMetadataFor(content)
@@ -1240,7 +1243,7 @@ function addClosedFigureNote(app: App, content = sharedFigure('old')) {
 	return () => content
 }
 
-it.each(['', '> > '])('retargets a generated figure with prefix %j in a closed note', async prefix => {
+it.each(['', '> '])('retargets a generated figure with prefix %j in a closed note', async prefix => {
 	const body = (stem: string) => sharedFigure(stem).split('\n').map(line => prefix + line).join('\r\n')
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
 	const otherText = addClosedFigureNote(harness.app, `Shared image\n\n${body('old')}\n`)
@@ -1251,16 +1254,17 @@ it.each(['', '> > '])('retargets a generated figure with prefix %j in a closed n
 })
 
 it.each([
-	['fenced example', '> ~~~html', '> ~~~', 'old'],
-	['comment marker in a code span', '> `<!--`\n>', '>', 'new'],
-])('retargets standalone figures in a closed quote containing a %s', async (_label, before, after, expected) => {
+	['padded fenced example', ['> ~~~html', '>'], ['>', '> ~~~']],
+	['padded comment', ['> <!--', '>'], ['>', '> -->']],
+	['comment marker in a code span', ['> `<!--`', '>'], []],
+])('leaves figures in a closed quote containing a %s and retargets a plain quote', async (_label, before, after) => {
 	const quoted = (stem: string) => sharedFigure(stem).replace(/^/gm, '> ')
-	const note = (first: string, last: string) => [quoted(first), '>', before, quoted(last), after].join('\n')
+	const note = (plain: string) => [...before, quoted('old'), ...after, '', quoted(plain)].join('\n')
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
-	const otherText = addClosedFigureNote(harness.app, note('old', 'old'))
+	const otherText = addClosedFigureNote(harness.app, note('old'))
 	await registerDownloadEvents(harness)
 	await harness.app.fileManager.renameFile(harness.files[0], 'assets/new.png')
-	await vi.waitFor(() => expect(otherText()).toBe(note('new', expected)))
+	await vi.waitFor(() => expect(otherText()).toBe(note('new')))
 })
 
 it.each(['succeeds', 'moves then throws'])('retargets a generated figure in another note after a create rename that %s', async outcome => {
@@ -1472,10 +1476,17 @@ it('uses the next duplicate number across filename cases', async () => {
 	expect(diskContent()).toBe('![[assets/source-4.png]]')
 })
 
-it('lists only the canonical uncommented figure in a blockquote during the batch scan', async () => {
-	const quoted = (stem: string) => sharedFigure(stem).replace(/^/gm, '>>')
-	const content = [quoted('edited').replace('>><img', '> <img'), '>>', '>> <!--', quoted('hidden'), '>> -->', '>> ~~~html', quoted('example'), '>> ~~~', '>>', quoted('old')].join('\n')
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/edited.png', 'assets/hidden.png', 'assets/example.png'], content })
+it('lists only canonical figures in plain one-level quotes during the batch scan', async () => {
+	const quoted = (stem: string, prefix = '> ') => sharedFigure(stem).replace(/^/gm, prefix)
+	const content = [
+		quoted('edited').replace('> <img', '>  <img'),
+		['> <!--', '>', quoted('hidden'), '>', '> -->'].join('\n'),
+		['> ~~~html', '>', quoted('example'), '>', '> ~~~'].join('\n'),
+		quoted('nested', '> > '),
+		['> text', quoted('adjacent')].join('\n'),
+		quoted('old'),
+	].join('\n\n')
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/edited.png', 'assets/hidden.png', 'assets/example.png', 'assets/nested.png', 'assets/adjacent.png'], content })
 	expect(await harness.plugin.scanBatchAttachments(harness.view, harness.sourceFile)).toEqual([harness.files[0]])
 })
 

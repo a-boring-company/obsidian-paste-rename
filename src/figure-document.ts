@@ -19,6 +19,11 @@ export function isFigureSection(type: string) {
 	return type === 'html' || type === 'blockquote'
 }
 
+// The index sees a quote as one block, so only a quote with no code fence or HTML comment is read for figures.
+export function isPlainQuote(quote: string) {
+	return !/<!--|^> ?[ \t]*(?:```|~~~)/m.test(quote)
+}
+
 export function isStandaloneQuote(before: string, after: string, prefix: string) {
 	const blank = [...prefix.replace(/ /g, '')].join(' ?') + ' *'
 	const startsParagraph = !before || new RegExp(`(?:^|\\n)${blank}\\r?\\n$`).test(before)
@@ -32,8 +37,9 @@ export function indexedFigures(text: string, cache: CachedMetadata | null | unde
 		if (!isFigureSection(section.type)) continue
 		const start = section.position.start.offset
 		const html = text.slice(start, section.position.end.offset)
+		if (section.type === 'blockquote' && !isPlainQuote(html)) continue
 		// The captured separator repeats the first line's exact quote prefix on the other three lines.
-		const pattern = /^((?:> ?)*)<figure [^\r\n]*(\r?\n\1)<img src="([^"\r\n]+)" alt="[^"\r\n]*" style="width: ([1-9]\d?|100)%;">\2[^\r\n]*\2<\/figure>(?=[ \t]*(?:\r?\n|$))/gm
+		const pattern = /^((?:> ?)?)<figure [^\r\n]*(\r?\n\1)<img src="([^"\r\n]+)" alt="[^"\r\n]*" style="width: ([1-9]\d?|100)%;">\2[^\r\n]*\2<\/figure>(?=[ \t]*(?:\r?\n|$))/gm
 		for (const figure of html.matchAll(pattern)) {
 			const [block, prefix, separator, source, percent] = figure
 			if (Boolean(prefix) !== (section.type === 'blockquote')) continue

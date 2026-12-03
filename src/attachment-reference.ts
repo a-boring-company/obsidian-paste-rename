@@ -1,5 +1,5 @@
 import type { Pos } from 'obsidian'
-import { isStandaloneQuote } from './figure-document'
+import { isPlainQuote, isStandaloneQuote } from './figure-document'
 
 function figureBoundarySuffix(after: string, fallbackLineEnding: string): string {
 	if (!after) return ''
@@ -27,7 +27,8 @@ export function attachmentFigureReplacement(
 	const before = content.slice(0, start)
 	const after = content.slice(end)
 	const prefix = content.slice(lineStart, start)
-	if (quote ? !/^(?:> ?)+$/.test(prefix) : prefix !== '') return null
+	// Only a one-level quote converts; a nested quote may be a callout, where Live Preview hides a figure.
+	if (quote ? !/^> ?$/.test(prefix) || !isPlainQuote(content.slice(quote.start.offset, quote.end.offset)) : prefix !== '') return null
 	if (quote && !isStandaloneQuote(content.slice(quote.start.offset, lineStart), content.slice(end, quote.end.offset), prefix)) return null
 	// A cell separator on the same line means a table row without a leading pipe; a figure would split the row.
 	if (/^[^\r\n]*\|/.test(after) || /[\r\n]/.test(content.slice(start, end))) return null
