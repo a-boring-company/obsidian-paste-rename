@@ -39,6 +39,8 @@ Before handoff, inspect the complete `origin/main...HEAD` diff and all committed
 
 ## Release
 
-Keep `package.json`, `manifest.json`, and `versions.json` versions aligned. `npm version <version>` updates release metadata. `npm run release` builds and creates a GitHub release.
+Keep `package.json`, `manifest.json`, and `versions.json` versions aligned. `npm version <version>` updates release metadata.
+
+Each merge to `main` runs Release Drafter, which updates a draft release named and tagged with the `manifest.json` version and attaches the build files. Publish the draft after the workflow succeeds for the latest `main` commit. If that run fails, rerun it. Do not rerun an older run, because it would attach older build files.
 
 Do not version, release, merge, or force-push without explicit authorisation.

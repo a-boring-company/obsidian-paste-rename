@@ -433,13 +433,15 @@ export default class PasteRenamePlugin extends Plugin {
 				if (this.unloaded || this.settings.imageOutput !== 'html') return text
 				const replacements: Array<{ start: number; end: number; value: string }> = []
 				const sections = (cache.sections ?? []).filter(({ type }) => type === 'paragraph' || type === 'blockquote')
-				const wrappers = new Map(findReferenceOccurrences(text).filter(reference => reference.outerLink)
-					.map(reference => [reference.start, reference.outerLink]))
+				const references = new Map(findReferenceOccurrences(text).filter(reference => reference.image)
+					.map(reference => [reference.start, reference]))
+				const lines = new Map<number, Array<{ start: number; end: number; figure: string; section: typeof sections[number]; inline: boolean }>>()
 				for (const { original, position, link } of cache.embeds ?? []) {
 					const start = position.start.offset
 					const end = position.end.offset
 					if (text.slice(start, end) !== original) continue
-					const outer = wrappers.get(start)
+					const reference = references.get(start)
+					const outer = reference?.outerLink
 					if (outer) {
 						const url = outer.path.replace(/[?#].*/, '')
 						if (start !== outer.start + 1 || end !== outer.labelEnd || !/^https?:\/\//i.test(url)
@@ -452,8 +454,29 @@ export default class PasteRenamePlugin extends Plugin {
 					const file = this.resolveAttachment(sourceFile, link)
 					if (!file || !files.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-					const value = attachmentFigureReplacement(text, from, to, figure, section.type === 'blockquote' ? section.position : undefined)
-					if (value !== null) replacements.push({ start: from, end: to, value })
+					const lineStart = text.lastIndexOf('\n', from - 1) + 1
+					const images = lines.get(lineStart) ?? []
+					images.push({ start: from, end: to, figure, section, inline: reference?.end === end })
+					lines.set(lineStart, images)
+				}
+				for (const [lineStart, images] of lines) {
+					images.sort((a, b) => a.start - b.start)
+					const [first] = images
+					let { start, end, figure } = first
+					if (images.length > 1) {
+						end = images[images.length - 1].end
+						// Every gap must be horizontal whitespace, including gaps left by ineligible images.
+						if (images.some((image, index) => {
+							const previousEnd = images[index - 1]?.end ?? lineStart
+							return image.section.type !== 'paragraph' || !image.inline || image.start < previousEnd
+								|| !/^[ \t]*$/.test(text.slice(previousEnd, image.start))
+						}) || !/^[ \t]*(?:[\r\n]|$)/.test(text.slice(end))) continue
+						start = lineStart
+						figure = images.map(image => image.figure).join('\n\n')
+					}
+					const quote = first.section.type === 'blockquote' ? first.section.position : undefined
+					const value = attachmentFigureReplacement(text, start, end, figure, quote)
+					if (value !== null) replacements.push({ start, end, value })
 				}
 				return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>
 					result.slice(0, start) + value + result.slice(end), text)
@@ -590,7 +613,7 @@ export default class PasteRenamePlugin extends Plugin {
 			}
 			const oldPath = file.path
 			const proceed = await this.renameFile(file, stem, extension, true, () => !this.unloaded && Boolean(this.getOpenMarkdownView(sourceFile)))
-			if (file.path !== oldPath) completed.add(file)
+			if (proceed || file.path !== oldPath) completed.add(file)
 			if (!proceed) break
 		}
 		if (completed.size && !this.unloaded) await this.updateFigures(sourceFile, completed)

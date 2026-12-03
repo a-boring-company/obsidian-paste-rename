@@ -29,9 +29,12 @@ export function attachmentFigureReplacement(
 	const prefix = content.slice(lineStart, start)
 	// Only a one-level quote converts; a nested quote may be a callout, where Live Preview hides a figure.
 	if (quote ? !/^> ?$/.test(prefix) || !isPlainQuote(content.slice(quote.start.offset, quote.end.offset)) : prefix !== '') return null
-	if (quote && !isStandaloneQuote(content.slice(quote.start.offset, lineStart), content.slice(end, quote.end.offset), prefix)) return null
+	const lineTail = after.split(/[\r\n]/, 1)[0]
 	// A cell separator on the same line means a table row without a leading pipe; a figure would split the row.
-	if (/^[^\r\n]*\|/.test(after) || /[\r\n]/.test(content.slice(start, end))) return null
+	if (lineTail.includes('|') || /[\r\n]/.test(content.slice(start, end))) return null
+	// Images side by side on one line are a layout, so none of them becomes a figure.
+	if (lineTail.includes('![')) return null
+	if (quote && !isStandaloneQuote(content.slice(quote.start.offset, lineStart), content.slice(end, quote.end.offset), prefix)) return null
 	const lineEndings = before.match(/\r\n|\n|\r/g)
 	const fallbackLineEnding = lineEndings ? lineEndings[lineEndings.length - 1] : '\n'
 	if (!quote) return figure + figureBoundarySuffix(after, fallbackLineEnding)

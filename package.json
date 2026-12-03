@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-paste-rename",
-	"version": "2.1.0",
+	"version": "2.1.1",
 	"description": "Rename pasted images and other attachments in Obsidian.",
 	"main": "main.js",
 	"scripts": {
@@ -11,8 +11,7 @@
 		"test": "vitest run",
 		"coverage": "vitest run --coverage",
 		"check": "npm run lint && npm run typecheck && npm test && npm run coverage && npm run build",
-		"version": "node version-bump.mjs && git add manifest.json versions.json",
-		"release": "npm run build && gh release create ${npm_package_version} build/main.js build/styles.css build/manifest.json build/attachment-types.default.json"
+		"version": "node version-bump.mjs && git add manifest.json versions.json"
 	},
 	"engines": {
 		"node": ">=26 <27"

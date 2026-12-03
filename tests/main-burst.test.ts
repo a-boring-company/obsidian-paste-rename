@@ -1121,8 +1121,8 @@ describe('attachment bursts', () => {
 	})
 
 	it('updates repeated occurrences while preserving container links in the live editor', async () => {
-		const paths = ['assets/a.png', 'assets/b.png']
-		const content = `![[${paths[0]}]]\n- ![[${paths[0]}]]\n\n![[${paths[1]}]]`
+		const paths = ['assets/a.png', 'assets/b.png', 'assets/existing.png']
+		const content = `![[${paths[0]}]]\n- ![[${paths[0]}]]\n\n![[${paths[1]}]]\n\n![[${paths[1]}]]![[${paths[2]}]]`
 		const harness = createBurstProductionHarness({ filePaths: paths, content, imageOutput: 'html' })
 		const { editor, files, plugin } = harness
 		plugin.settings.imageNamePattern = 'default'
@@ -1130,7 +1130,7 @@ describe('attachment bursts', () => {
 			action: 'rename', name: 'a-much-longer-confirmed', applyToRemaining: true,
 		})
 
-		await runCreateBurst(harness, files, false)
+		await runCreateBurst(harness, files.slice(0, 2), false)
 
 		const firstPath = 'assets/a-much-longer-confirmed.png'
 		const secondPath = 'assets/default.png'
@@ -1140,6 +1140,8 @@ describe('attachment bursts', () => {
 			`- ![[${firstPath}]]`,
 			'',
 			renderFigure({ src: secondPath, stem: 'default', width: plugin.settings.imageWidth }),
+			'',
+			`![[${secondPath}]]![[${paths[2]}]]`,
 		].join('\n')
 		expect(editor.getValue()).toBe(expectedContent)
 	})
@@ -1613,8 +1615,8 @@ it('waits for an embed typed during a batch save to be indexed', async () => {
 	await vi.waitFor(() => expect(file.path).toBe('assets/source.png'))
 })
 
-it('reports a batch rename that moved the file before Obsidian reported an error', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
+it('converts a batch image that moved before Obsidian reported a rename error', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
 	const { app, files: [file] } = harness
 	const rename = app.fileManager.renameFile.bind(app.fileManager)
 	vi.spyOn(app.fileManager, 'renameFile').mockImplementation(async (target, destination) => {
@@ -1627,6 +1629,7 @@ it('reports a batch rename that moved the file before Obsidian reported an error
 
 	await vi.waitFor(() => expect(noticeMessages).toEqual(['An attachment was renamed, but Obsidian reported an error during the rename.']))
 	expect(file.path).toBe('assets/source.png')
+	expect(harness.diskContent()).toBe(renderFigure({ src: file.path, stem: 'source', width: 80 }))
 })
 
 it.each([['production', 0], ['development', 2]] as const)('adds the batch ribbon shortcuts only outside production (%s)', async (build, count) => {
@@ -1985,7 +1988,6 @@ it.each([
 	['no images', 'no images', 'report.pdf', '![[assets/report.pdf]]', []],
 	['unknown', 'source', 'archive.xyz', '![[assets/archive.xyz]]', []],
 	['unresolved', 'source', 'old.png', '![[missing.png]]', []],
-	['unchanged', 'old', 'old.png', '![[assets/old.png]]', []],
 	['empty name', '...', 'old.png', '![[assets/old.png]]', ['Failed to batch rename images: the generated name is not meaningful']],
 ] as const)('handles the %s batch command case without changing the note', async (_label, pattern, name, content, notices) => {
 	const path = `assets/${name}`
@@ -1997,6 +1999,55 @@ it.each([
 	expect(harness.files[0].path).toBe(path)
 	expect(harness.diskContent()).toBe(content)
 	expect(noticeMessages).toEqual(notices)
+})
+
+it.each([instantBatchCommand, patternBatchCommand])('%s converts already-named images without renaming them', async command => {
+	const filePaths = ['assets/source.webp', 'assets/source.png', 'assets/source.pdf']
+	const [webp, png, pdf] = filePaths
+	const quoted = `> \n> [![alt](${webp})](https://substackcdn.com/image/full.jpeg)\n> `
+	const linked = (path: string) => `[![alt](${path})](https://example.com/full.png)`
+	const unchanged = [
+		`Look: ![[${png}]]`,
+		`![[${pdf}]]`,
+		`> ![[${png}]]![[${webp}]]`,
+		`![[${png}]] ![second][two]`,
+		`![[${png}]]![](https://example.com/remote.png)`,
+		`![[${png}]]![[${pdf}]]![[${png}]]`,
+		`![[${png}]] ![](${webp}) with text`,
+		`![[${png}]] [![](${webp})](https://example.com/page)`,
+		`[two]: ${webp}`,
+	].join('\n\n')
+	const content = [
+		quoted, `![[${png}]]`, `![[${png}]]![[${png}]]`,
+		`  ![[${png}]] \t![](${webp})`, linked(png) + linked(webp),
+	].join('\n\n') + '\n' + unchanged
+	const harness = createBurstProductionHarness({ filePaths, content })
+	const rename = vi.spyOn(harness.app.fileManager, 'renameFile')
+	const events = await registerDownloadEvents(harness)
+	const figure = (src: string) => renderFigure({ src, stem: 'source', width: 80 })
+	const expected = [
+		`> \n${figure(webp).replace(/^/gm, '> ')}\n> `, figure(png),
+		figure(png), figure(png),
+		figure(png), figure(webp),
+		figure(png), figure(webp),
+		unchanged,
+	].join('\n\n')
+
+	for (let run = 0; run < 2; run++) {
+		events.runCommand(command)
+		if (command === patternBatchCommand) {
+			const [modal] = harness.plugin.modals
+			if (!(modal instanceof ImageBatchRenameModal)) throw new Error('Batch dialog did not open')
+			modal.invalidateBatchInput('namePattern', '^source$')
+			await modal.matchImageNames(createBatchPreview().tbody)
+			await modal.renameAll()
+			modal.close()
+		}
+		await settle()
+		expect(harness.diskContent()).toBe(expected)
+	}
+	expect(rename).not.toHaveBeenCalled()
+	expect(noticeMessages).toEqual([])
 })
 
 it.each([

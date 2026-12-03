@@ -1,0 +1,68 @@
+name: Release Drafter
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# One run at a time, so an older build never replaces a newer build's assets.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: manifest
+        run: jq -er '.version // empty | "version=" + .' manifest.json >> "$GITHUB_OUTPUT"
+
+  release-drafter:
+    needs: version
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    uses: a-boring-company/.github/.github/workflows/release-drafter.yml@v0.2.0
+    with:
+      # Obsidian requires the release tag to equal the manifest version, with no prefix.
+      tag-prefix: ''
+      version: ${{ needs.version.outputs.version }}
+
+  assets:
+    if: github.event_name == 'push'
+    needs: release-drafter
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Upload by release ID: a published release can share the draft's tag, and its assets must not change.
+      - uses: actions/github-script@v9
+        env:
+          RELEASE_ID: ${{ needs.release-drafter.outputs.release-id }}
+        with:
+          script: |
+            const { readFileSync } = require('node:fs')
+            const release = { ...context.repo, release_id: Number(process.env.RELEASE_ID) }
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, release)
+            for (const name of ['main.js', 'manifest.json', 'styles.css', 'attachment-types.default.json']) {
+              const old = assets.find(asset => asset.name === name)
+              if (old) await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: old.id })
+              await github.rest.repos.uploadReleaseAsset({ ...release, name, data: readFileSync(`build/${name}`) })
+            }
