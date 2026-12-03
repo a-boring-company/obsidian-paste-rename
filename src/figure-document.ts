@@ -19,6 +19,13 @@ export function isFigureSection(type: string) {
 	return type === 'html' || type === 'blockquote'
 }
 
+export function isStandaloneQuote(before: string, after: string, prefix: string) {
+	const blank = [...prefix.replace(/ /g, '')].join(' ?') + ' *'
+	const startsParagraph = !before || new RegExp(`(?:^|\\n)${blank}\\r?\\n$`).test(before)
+	const endsParagraph = /^[ \t]*(?:\r?\n)?$/.test(after) || new RegExp(`^[ \\t]*\\r?\\n${blank}(?:\\r?\\n|$)`).test(after)
+	return startsParagraph && endsParagraph
+}
+
 export function indexedFigures(text: string, cache: CachedMetadata | null | undefined) {
 	const figures: Array<{ start: number; end: number; path: string; width: number; separator: string }> = []
 	for (const section of cache?.sections ?? []) {
@@ -30,7 +37,9 @@ export function indexedFigures(text: string, cache: CachedMetadata | null | unde
 		for (const figure of html.matchAll(pattern)) {
 			const [block, prefix, separator, source, percent] = figure
 			if (Boolean(prefix) !== (section.type === 'blockquote')) continue
-			if (html.lastIndexOf('<!--', figure.index) > html.lastIndexOf('-->', figure.index)) continue
+			if (prefix) {
+				if (!isStandaloneQuote(html.slice(0, figure.index), html.slice(figure.index + block.length), prefix)) continue
+			} else if (html.lastIndexOf('<!--', figure.index) > html.lastIndexOf('-->', figure.index)) continue
 			const path = decodeGeneratedFigureSource(source)
 			if (!path || path.endsWith('/')) continue
 			const width = Number(percent)

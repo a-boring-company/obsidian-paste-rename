@@ -698,23 +698,39 @@ it.each([
 ])('converts %j blockquote images with %j endings and preserves the callout', async (prefix, eol, embed) => {
 	const path = 'assets/Trump.webp'
 	const callout = ['> [!note]', '> ' + embed].join(eol)
-	const content = [callout, '', prefix + embed, prefix + 'credit'].join(eol)
+	const blank = prefix.trimEnd()
+	const content = [callout, '', blank, prefix + embed, blank, prefix + embed, prefix + 'credit'].join(eol)
 	const harness = createBurstProductionHarness({ filePaths: [path], content })
 	await runCreateBurst(harness, harness.files, false)
 
 	const figure = renderFigure({ src: path, stem: 'Trump' }).split('\n').map(line => prefix + line)
-	expect(harness.diskContent()).toBe([callout, '', ...figure, prefix, prefix + 'credit'].join(eol))
+	expect(harness.diskContent()).toBe([callout, '', blank, ...figure, blank, prefix + embed, prefix + 'credit'].join(eol))
 })
 
 it('keeps quoted prose, indentation and table cells, and reuses an existing quoted blank line', async () => {
 	const embed = '![[assets/photo.png]]'
 	const surrounding = [`>   ${embed}`, `> Look: ${embed}`, `> ${embed} text`, `> ${embed} | cell`]
-	const content = [`> ${embed}`, '> ', ...surrounding, `>${embed}`].join('\n')
+	const content = [`> ${embed}`, '> ', ...surrounding, `>${embed}`, '>', `>${embed}`].join('\n')
 	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content })
 	await runCreateBurst(harness, harness.files, false)
 
 	const figure = renderFigure({ src: 'assets/photo.png', stem: 'photo' })
-	expect(harness.diskContent()).toBe([figure.replace(/^/gm, '> '), '> ', ...surrounding, figure.replace(/^/gm, '>')].join('\n'))
+	expect(harness.diskContent()).toBe([figure.replace(/^/gm, '> '), '> ', ...surrounding, `>${embed}`, '>', figure.replace(/^/gm, '>')].join('\n'))
+})
+
+it.each([
+	['lazy credit', '> ![[assets/photo.png]]\nCredit: Alice'],
+	['list continuation', '> - Evidence\n> ![[assets/photo.png]]'],
+	['preceding text', '> text\n> ![[assets/photo.png]]'],
+	['different quote depth', '>\n> > ![[assets/photo.png]]'],
+])('preserves quoted Markdown with %s', async (_label, content) => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/photo.png'], content })
+	const { cache } = cachedMetadataFor(content)
+	cache.sections = [{ type: 'blockquote', position: positionIn(content, 0, content.length) }]
+	await registerDownloadEvents(harness)
+	harness.index(content, cache)
+	await harness.plugin.updateFigures(harness.sourceFile, new Set(harness.files))
+	expect(harness.diskContent()).toBe(content)
 })
 
 it.each([
@@ -1234,6 +1250,19 @@ it.each(['', '> > '])('retargets a generated figure with prefix %j in a closed n
 	expect(harness.diskContent()).toBe(sharedFigure('source'))
 })
 
+it.each([
+	['fenced example', '> ~~~html', '> ~~~', 'old'],
+	['comment marker in a code span', '> `<!--`\n>', '>', 'new'],
+])('retargets standalone figures in a closed quote containing a %s', async (_label, before, after, expected) => {
+	const quoted = (stem: string) => sharedFigure(stem).replace(/^/gm, '> ')
+	const note = (first: string, last: string) => [quoted(first), '>', before, quoted(last), after].join('\n')
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
+	const otherText = addClosedFigureNote(harness.app, note('old', 'old'))
+	await registerDownloadEvents(harness)
+	await harness.app.fileManager.renameFile(harness.files[0], 'assets/new.png')
+	await vi.waitFor(() => expect(otherText()).toBe(note('new', expected)))
+})
+
 it.each(['succeeds', 'moves then throws'])('retargets a generated figure in another note after a create rename that %s', async outcome => {
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
 	const { app, files: [file] } = harness
@@ -1445,8 +1474,8 @@ it('uses the next duplicate number across filename cases', async () => {
 
 it('lists only the canonical uncommented figure in a blockquote during the batch scan', async () => {
 	const quoted = (stem: string) => sharedFigure(stem).replace(/^/gm, '>>')
-	const content = [quoted('edited').replace('>><img', '> <img'), '>> <!--', quoted('hidden'), '>> -->', quoted('old')].join('\n')
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/edited.png', 'assets/hidden.png'], content })
+	const content = [quoted('edited').replace('>><img', '> <img'), '>>', '>> <!--', quoted('hidden'), '>> -->', '>> ~~~html', quoted('example'), '>> ~~~', '>>', quoted('old')].join('\n')
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/edited.png', 'assets/hidden.png', 'assets/example.png'], content })
 	expect(await harness.plugin.scanBatchAttachments(harness.view, harness.sourceFile)).toEqual([harness.files[0]])
 })
 

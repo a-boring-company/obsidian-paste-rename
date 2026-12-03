@@ -452,7 +452,7 @@ export default class PasteRenamePlugin extends Plugin {
 					const file = this.resolveAttachment(sourceFile, link)
 					if (!file || !files.has(file) || !isImageExtension(file.extension, this.attachmentTypes)) continue
 					const figure = renderFigure({ src: file.path, stem: file.basename, width: this.settings.imageWidth })
-					const value = attachmentFigureReplacement(text, from, to, figure, section.type === 'blockquote')
+					const value = attachmentFigureReplacement(text, from, to, figure, section.type === 'blockquote' ? section.position : undefined)
 					if (value !== null) replacements.push({ start: from, end: to, value })
 				}
 				return replacements.sort((a, b) => b.start - a.start).reduce((result, { start, end, value }) =>
