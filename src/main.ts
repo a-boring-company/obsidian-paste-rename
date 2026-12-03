@@ -221,14 +221,19 @@ export default class PasteRenamePlugin extends Plugin {
 		return !this.unloaded && this.getExactVaultFile(file.path) === file && Boolean(this.getOpenMarkdownView(file))
 	}
 
-	async waitForIndex(file: TFile): Promise<NoteIndex | null> {
-		while (this.isOpenNote(file)) {
+	// A wait for figures in another note lasts while the note exists, even when closed.
+	keepsWaiting(file: TFile, closed: boolean): boolean {
+		return closed ? !this.unloaded && this.getExactVaultFile(file.path) === file : this.isOpenNote(file)
+	}
+
+	async waitForIndex(file: TFile, closed = false): Promise<NoteIndex | null> {
+		while (this.keepsWaiting(file, closed)) {
 			let wake!: () => void
 			const changed = new Promise<void>(resolve => { wake = resolve })
 			this.indexWaiters.add(wake)
 			try {
 				const text = await this.app.vault.read(file)
-				if (!this.isOpenNote(file)) return null
+				if (!this.keepsWaiting(file, closed)) return null
 				const cache = this.indexedCache(file, text)
 				if (cache !== undefined) return { text, cache }
 				await changed
@@ -314,8 +319,10 @@ export default class PasteRenamePlugin extends Plugin {
 				}
 				if (decision.action === 'rename') {
 					const extension = await this.renameExtension(file)
-					// The note can change during a dialog or an earlier rename, so each file is checked against the latest index.
-					// A late index waits instead of dropping the confirmed decision.
+					// The note can change during a dialog or an earlier rename, so each file is checked against the latest index
+					// of the saved editor text; a stale editor leaves the file pending. A late index waits instead of dropping the decision.
+					const view = this.getOpenMarkdownView(sourceFile)
+					if (!view || !await this.saveUnlessStale(sourceFile, view)) continue
 					const index = await this.waitForIndex(sourceFile)
 					if (!index || !current()) break burst
 					if (!this.indexedTargets(sourceFile, index.text, index.cache).has(file)) continue
@@ -359,14 +366,14 @@ export default class PasteRenamePlugin extends Plugin {
 	}
 
 	async updateFigures(sourceFile: TFile, files: ReadonlySet<TFile>,
-		renamedFigures = new Map<string, TFile>(), previousIndex?: NoteIndex) {
+		renamedFigures = new Map<string, TFile>(), previousIndex?: NoteIndex, closed = false) {
 		try {
 			for (;;) {
-				// With no pane left showing the note, this pass is the last.
+				// With no pane left showing the note, this pass is the last, except for another note's figures.
 				let wait = false
 				await this.app.vault.process(sourceFile, text => {
 					const cache = this.indexedCache(sourceFile, text)
-					wait = cache === undefined && this.isOpenNote(sourceFile)
+					wait = cache === undefined && this.keepsWaiting(sourceFile, closed)
 					if (wait) return text
 					const replacements: Array<{ start: number; end: number; value: string }> = []
 					// A native link update can shift an indexed figure before unload cancels the wait.
@@ -379,7 +386,7 @@ export default class PasteRenamePlugin extends Plugin {
 						const value = renderFigure({ src: file.path, stem: file.basename, width })
 						replacements.push({ start, end, value: text.slice(start, end).includes('\r\n') ? value.replace(/\n/g, '\r\n') : value })
 					}
-					if (!this.unloaded && this.settings.imageOutput === 'html' && cache) {
+					if (files.size && !this.unloaded && this.settings.imageOutput === 'html' && cache) {
 						const paragraphs = (cache.sections ?? []).filter(section => section.type === 'paragraph')
 						const wrappers = new Map(findReferenceOccurrences(text).filter(reference => reference.outerLink)
 							.map(reference => [reference.start, reference.outerLink]))
@@ -407,7 +414,7 @@ export default class PasteRenamePlugin extends Plugin {
 						result.slice(0, start) + value + result.slice(end), text)
 				})
 				if (!wait) return
-				await this.waitForIndex(sourceFile)
+				await this.waitForIndex(sourceFile, closed)
 			}
 		} catch (error) {
 			console.error('Could not update attachment figures', error)
@@ -558,7 +565,7 @@ export default class PasteRenamePlugin extends Plugin {
 		await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, index)
 		for (const note of this.app.vault.getMarkdownFiles()) {
 			if (note !== sourceFile && this.app.metadataCache.getFileCache(note)?.sections?.some(({ type }) => type === 'html')) {
-				await this.updateFigures(note, new Set(), renamed)
+				await this.updateFigures(note, new Set(), renamed, undefined, true)
 			}
 		}
 	}

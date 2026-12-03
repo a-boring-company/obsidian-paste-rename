@@ -1180,6 +1180,50 @@ it('retargets a generated figure of the renamed image in another note', async ()
 	expect(diskContent()).toBe(figure('assets/source.png'))
 })
 
+it('retargets a figure in a closed note once its link update is indexed', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
+	const { app, sourceFile } = harness
+	const otherNote = createFile('notes/other.md')
+	const figure = (path: string) => renderFigure({ src: path, stem: path.slice(7, -4), width: 80 })
+	let otherText = `${figure('assets/old.png')}\n\n- ![[assets/old.png]]\n`
+	let otherIndexed = otherText
+	const { process, getAbstractFileByPath } = app.vault
+	const { getFileCache } = app.metadataCache
+	const { renameFile } = app.fileManager
+	Object.assign(app.vault, {
+		getMarkdownFiles: () => [sourceFile, otherNote],
+		getAbstractFileByPath: (path: string) => path === otherNote.path ? otherNote : getAbstractFileByPath(path),
+		process: (target: TFile, transform: (value: string) => string) => target === otherNote
+			? Promise.resolve(otherText = transform(otherText)) : process(target, transform),
+	})
+	Object.assign(app.metadataCache, {
+		getFileCache: (target: TFile) => target === otherNote ? cachedMetadataFor(otherIndexed).cache : getFileCache(target),
+	})
+	const listeners = new Map<string, (...args: unknown[]) => void>()
+	const events = await registerDownloadEvents(harness, true, () => {
+		for (const source of [app.vault, app.metadataCache] as unknown as Array<{ on: (name: string, callback: (...args: unknown[]) => void) => void }>) {
+			const { on } = source
+			source.on = (name, callback) => { listeners.set(name, callback); on(name, callback) }
+		}
+	})
+	// Like Obsidian, the rename rewrites the closed note's ordinary link at once and indexes it later.
+	Object.assign(app.fileManager, {
+		renameFile: async (target: TFile, newPath: string) => {
+			await renameFile(target, newPath)
+			otherText = otherText.replace('![[assets/old.png]]', `![[${newPath}]]`)
+			listeners.get('modify')?.(otherNote)
+			setTimeout(() => {
+				otherIndexed = otherText
+				listeners.get('changed')?.(otherNote, otherText, cachedMetadataFor(otherText).cache)
+			}, 20)
+		},
+	})
+
+	events.runCommand(instantBatchCommand)
+
+	await vi.waitFor(() => expect(otherText).toBe(`${figure('assets/source.png')}\n\n- ![[assets/source.png]]\n`))
+})
+
 it('batch renames a note with no metadata change since load', async () => {
 	const harness = createBurstProductionHarness({
 		filePaths: ['assets/old.png'], content: '![[assets/old.png]]',
@@ -1663,10 +1707,8 @@ it('leaves a file linked during the save for the next run', async () => {
 	events.create(one)
 	append(one)
 	events.editorChange()
-	await vi.waitFor(() => expect(one.path).toBe('assets/source.png'))
-	await settle()
-
-	expect(two.path).toBe('assets/two.png')
+	// The confirmed rename saves the editor, so a later run renames the second file after the first.
+	await vi.waitFor(() => expect([one.path, two.path]).toEqual(['assets/source.png', 'assets/source-1.png']))
 })
 
 it('renames a dialog-confirmed file with its format at confirmation', async () => {
@@ -2037,13 +2079,14 @@ it.each(['removed file', 'failed rename', 'partially failed rename', 'empty defa
 	},
 )
 
-it.each(['reading', 'saving'])('abandons a create burst if its Source pane closes while %s', async step => {
+it.each(['reading', 'saving', 'reading the format'])('abandons a create burst if its Source pane closes while %s', async step => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content })
 	const { app, view, files: [file] } = harness
 	const close = () => Object.assign(app.workspace, { getLeavesOfType: () => [] })
 	if (step === 'reading') vi.spyOn(app.vault, 'read').mockImplementationOnce(async () => { close(); return content })
-	else vi.spyOn(view, 'save').mockImplementation(async () => { close() })
+	else if (step === 'saving') vi.spyOn(view, 'save').mockImplementation(async () => { close() })
+	else vi.spyOn(app.vault, 'readBinary').mockImplementationOnce(async () => { close(); return new ArrayBuffer(0) })
 	await runCreateBurst(harness, [file], true)
 	expect(file.path).toBe('assets/old.png')
 	expect(harness.diskContent()).toBe(content)
@@ -2331,6 +2374,24 @@ it.each([false, true])('keeps a pending attachment when its link is removed duri
 	expect(dialog).toHaveBeenCalledTimes(manualIndex ? 1 : 2)
 })
 
+it('keeps a pending attachment when its link is removed by unsaved typing during confirmation', async () => {
+	const content = '![[assets/old.png]]'
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, imageOutput: 'markdown' })
+	const { editor, files: [file] } = harness
+	const events = await registerDownloadEvents(harness)
+	let finish: (choice: ModalChoice) => void = () => { throw new Error('Dialog did not open') }
+	dialogDecision = vi.fn(() => new Promise<ModalChoice>(resolve => { finish = resolve }))
+	events.create(file)
+	await settle()
+
+	editor.transaction({ changes: [{ from: { line: 0, ch: 0 }, to: { line: 0, ch: content.length }, text: 'Removed' }] })
+	finish({ action: 'rename', name: 'confirmed', applyToRemaining: false })
+	await settle()
+
+	expect(file.path).toBe('assets/old.png')
+	expect(harness.diskContent()).toBe('Removed')
+})
+
 it('keeps a confirmed name when the pane waiting for the index closes and another still shows the note', async () => {
 	const content = '![[assets/old.png]]'
 	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content, imageOutput: 'markdown', manualIndex: true })
@@ -2428,7 +2489,8 @@ it('leaves a confirmed download pending if its note closes during revalidation',
 	events.create(file)
 	await settle()
 
-	vi.spyOn(app.vault, 'read').mockImplementationOnce(async () => {
+	// The save check reads first; the pane closes during the index wait's read.
+	vi.spyOn(app.vault, 'read').mockImplementationOnce(async () => content).mockImplementationOnce(async () => {
 		Object.assign(app.workspace, { getLeavesOfType: () => [] })
 		events.layoutChange()
 		return content
