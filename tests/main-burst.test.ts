@@ -841,17 +841,26 @@ it.each([
 	expect(noticeMessages).toEqual([])
 })
 
-it('repairs a mismatched extension in the instant batch command', async () => {
-	const oldPath = 'assets/old.jpeg'
-	const content = `![[${oldPath}]]`
-	const { app, diskContent, files: [file], plugin } = createBurstProductionHarness({ filePaths: [oldPath], content })
-	vi.spyOn(app.vault, 'readBinary').mockResolvedValue(Uint8Array.from('RIFF\x00\x00\x00\x00WEBP', character => character.charCodeAt(0)).buffer)
-	plugin.settings.imageNamePattern = 'Note'
-
-	await plugin.batchRenameAllImages()
-
-	expect(file.path).toBe('assets/Note.webp')
-	expect(diskContent()).toBe(renderFigure({ src: 'assets/Note.webp', stem: 'Note', width: 80 }))
+it('keeps both batch figures when a repaired extension frees the second image’s destination', async () => {
+	const paths = ['assets/Photo.png', 'assets/scan.png']
+	const harness = createBurstProductionHarness({
+		sourcePath: 'Photo.md', filePaths: paths, content: paths.map(path => `![[${path}]]`).join('\n\n'),
+	})
+	const { app, diskContent, files, plugin } = harness
+	await registerDownloadEvents(harness)
+	vi.spyOn(app.vault, 'readBinary').mockImplementation(async file => Uint8Array.from(
+		file === files[0] ? 'RIFF\x00\x00\x00\x00WEBP' : '\x89PNG\r\n\x1a\n', char => char.charCodeAt(0),
+	).buffer)
+	vi.useFakeTimers()
+	try {
+		await plugin.batchRenameAllImages()
+		await vi.advanceTimersByTimeAsync(100)
+		const destinations = ['assets/Photo.webp', 'assets/Photo.png']
+		expect(files.map(file => file.path)).toEqual(destinations)
+		expect(diskContent()).toBe(destinations.map(src => renderFigure({ src, stem: 'Photo', width: 80 })).join('\n\n'))
+	} finally {
+		vi.useRealTimers()
+	}
 })
 
 it('confirms a batch dialog with the format read at confirmation, not the preview', async () => {
@@ -1262,8 +1271,29 @@ it('retargets a closed note when processing the source figure fails', async () =
 	expect(noticeMessages).toEqual(['Could not update attachment figures'])
 })
 
+it('retargets a closed figure note when its first index arrives after the drain starts', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '' })
+	const { app, files: [file], sourceFile } = harness
+	const otherText = addClosedFigureNote(app)
+	const [, note] = app.vault.getMarkdownFiles()
+	const events = await registerDownloadEvents(harness)
+	const { getFileCache } = app.metadataCache
+	const cache = vi.spyOn(app.metadataCache, 'getFileCache').mockImplementation(file => file === sourceFile ? getFileCache(file) : null)
+	vi.useFakeTimers()
+	try {
+		await app.fileManager.renameFile(file, 'assets/new.png')
+		await vi.advanceTimersByTimeAsync(100)
+		cache.mockRestore()
+		events.changed(note, otherText())
+		await vi.advanceTimersByTimeAsync(0)
+		expect(otherText()).toBe(sharedFigure('new'))
+	} finally {
+		vi.useRealTimers()
+	}
+})
+
 it('retargets a figure in a closed note once its link update is indexed, including moves queued during the wait', async () => {
-	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content: '![[assets/old.png]]' })
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png', 'assets/other.png'], content: '![[assets/old.png]]', imageOutput: 'markdown' })
 	const { app, sourceFile, files } = harness
 	const note = createFile('notes/closed.md')
 	const body = (link: string, first: string, second: string) =>
@@ -2393,9 +2423,9 @@ it('retries on the latest indexed text and updates an owned figure after a liter
 	await settle()
 	expect(harness.diskContent()).toBe(appended)
 	events.index(appended, fixture(appended, renamedEmbed, file.path))
-	await batch
-
+	await settle()
 	events.index(harness.diskContent())
+	await batch
 	const newFigure = (width: number) => renderFigure({ src: file.path, stem: file.basename, width })
 	await vi.waitFor(() => expect(harness.diskContent()).toBe(prefix + newFigure(45).replace(/\n/g, '\r\n') + '\r\n\r\n'
 		+ newFigure(80) + '\r\n\r\nOutside edit'))

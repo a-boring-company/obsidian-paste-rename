@@ -89,9 +89,10 @@ export default class PasteRenamePlugin extends Plugin {
 	trackFigureRenames() {
 		const { vault, metadataCache } = this.app
 		const pending = new Map<string, TFile>()
-		let draining = false
+		let draining: Promise<void> | undefined
+		const hasHtml = (cache: CachedMetadata) => cache.sections?.some(({ type }) => type === 'html')
 		const changed = metadataCache.on('changed', (file, data, cache) => {
-			if (pending.size || draining || this.getOpenMarkdownView(file)) this.noteIndexes.set(file, { text: data, cache })
+			if (((pending.size || draining) && hasHtml(cache)) || this.getOpenMarkdownView(file)) this.noteIndexes.set(file, { text: data, cache })
 			else this.noteIndexes.delete(file)
 			this.wakeIndexWaiters()
 			this.wakePendingFiles(file, data)
@@ -105,17 +106,15 @@ export default class PasteRenamePlugin extends Plugin {
 			this.wakeIndexWaiters()
 		})
 		let timer: ReturnType<typeof setTimeout>
-		const drain = async () => {
-			clearTimeout(timer)
-			if (draining) return
-			draining = true
+		const run = async () => {
 			let failed = false
 			while (pending.size) {
 				const moves = new Map(Array.from(pending, ([oldPath, file]) => [oldPath, { src: file.path, stem: file.basename }]))
 				pending.clear()
 				for (const note of vault.getMarkdownFiles()) {
 					try {
-						if (!metadataCache.getFileCache(note)?.sections?.some(({ type }) => type === 'html')) continue
+						const cache = metadataCache.getFileCache(note)
+						if (cache && !hasHtml(cache)) continue
 						await this.processIndexedNote(note, true, (text, cache) => {
 							for (const { path, start, end, width } of indexedFigures(text, cache).sort((a, b) => b.start - a.start)) {
 								const target = moves.get(path)
@@ -131,13 +130,17 @@ export default class PasteRenamePlugin extends Plugin {
 					}
 				}
 			}
-			draining = false
+			draining = undefined
 			if (failed && !this.unloaded) new Notice('Could not update attachment figures')
 			if (this.unloaded) {
 				metadataCache.offref(changed)
 				metadataCache.offref(deleted)
 				vault.offref(modified)
 			}
+		}
+		const drain = () => {
+			clearTimeout(timer)
+			return draining ??= Promise.resolve().then(run)
 		}
 		this.registerEvent(vault.on('rename', (file, oldPath) => {
 			if (!(file instanceof TFile)) return
@@ -425,6 +428,7 @@ export default class PasteRenamePlugin extends Plugin {
 	async updateFigures(sourceFile: TFile, files: ReadonlySet<TFile>) {
 		if (this.settings.imageOutput !== 'html') return
 		try {
+			await this.finishFigureRenames()
 			await this.processIndexedNote(sourceFile, false, (text, cache) => {
 				if (this.unloaded || this.settings.imageOutput !== 'html') return text
 				const replacements: Array<{ start: number; end: number; value: string }> = []
