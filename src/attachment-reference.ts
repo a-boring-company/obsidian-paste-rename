@@ -1,5 +1,4 @@
 import type { Pos } from 'obsidian'
-import { findReferenceOccurrences } from './embeds'
 import { isPlainQuote, isStandaloneQuote } from './figure-document'
 
 function figureBoundarySuffix(after: string, fallbackLineEnding: string): string {
@@ -33,7 +32,8 @@ export function attachmentFigureReplacement(
 	const lineTail = after.split(/[\r\n]/, 1)[0]
 	// A cell separator on the same line means a table row without a leading pipe; a figure would split the row.
 	if (lineTail.includes('|') || /[\r\n]/.test(content.slice(start, end))) return null
-	if (findReferenceOccurrences(lineTail).some(reference => reference.image)) return null
+	// Images side by side on one line are a layout, so none of them becomes a figure.
+	if (lineTail.includes('![')) return null
 	if (quote && !isStandaloneQuote(content.slice(quote.start.offset, lineStart), content.slice(end, quote.end.offset), prefix)) return null
 	const lineEndings = before.match(/\r\n|\n|\r/g)
 	const fallbackLineEnding = lineEndings ? lineEndings[lineEndings.length - 1] : '\n'

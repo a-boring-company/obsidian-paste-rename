@@ -2011,6 +2011,8 @@ it.each([instantBatchCommand, patternBatchCommand])('%s converts already-named i
 		`![[${png}]] ![](${webp})`,
 		linked(png) + linked(webp),
 		`> ![[${png}]]![[${webp}]]`,
+		`![[${png}]] ![second][two]`,
+		`[two]: ${webp}`,
 	].join('\n\n')
 	const content = [quoted, `![[${png}]]`, unchanged].join('\n\n')
 	const harness = createBurstProductionHarness({ filePaths, content })
