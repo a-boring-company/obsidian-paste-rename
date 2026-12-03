@@ -7,6 +7,11 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
 
+# One run at a time, so an older build never replaces a newer build's assets.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -27,7 +32,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: read
-    uses: a-boring-company/.github/.github/workflows/release-drafter.yml@main
+    uses: a-boring-company/.github/.github/workflows/release-drafter.yml@mad-484-release-prefix
     with:
       # Obsidian requires the release tag to equal the manifest version, with no prefix.
       tag-prefix: ''
@@ -47,7 +52,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: gh release upload "$VERSION" build/main.js build/manifest.json build/styles.css build/attachment-types.default.json --clobber
+      # Upload by release ID: a published release can share the draft's tag, and its assets must not change.
+      - uses: actions/github-script@v9
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_ID: ${{ needs.release-drafter.outputs.release-id }}
+        with:
+          script: |
+            const { readFileSync } = require('node:fs')
+            const release = { ...context.repo, release_id: Number(process.env.RELEASE_ID) }
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, release)
+            for (const name of ['main.js', 'manifest.json', 'styles.css', 'attachment-types.default.json']) {
+              const old = assets.find(asset => asset.name === name)
+              if (old) await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: old.id })
+              await github.rest.repos.uploadReleaseAsset({ ...release, name, data: readFileSync(`build/${name}`) })
+            }
