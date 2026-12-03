@@ -2,7 +2,7 @@
 
 Paste Rename renames new images and other attachments when an open [Obsidian](https://obsidian.md/) note links to them. It is the maintained successor to [Paste image rename](https://github.com/reorx/obsidian-paste-image-rename).
 
-The successor uses repository slug `obsidian-paste-rename`, plugin ID `paste-rename`, and display name **Paste Rename**. Paste Rename requires Obsidian 1.1.1 or newer. It is not yet listed in Obsidian's Community Plugins directory.
+The successor uses repository slug `obsidian-paste-rename`, plugin ID `paste-rename`, and display name **Paste Rename**. Paste Rename requires Obsidian 1.4.0 or newer. It is not yet listed in Obsidian's Community Plugins directory.
 
 ## Install
 

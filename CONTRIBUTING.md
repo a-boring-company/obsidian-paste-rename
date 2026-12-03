@@ -2,7 +2,7 @@
 
 This repository maintains Paste Rename, the successor to [Paste image rename](https://github.com/reorx/obsidian-paste-image-rename).
 
-Paste Rename requires Obsidian 1.1.1 or newer. Batch renames use Obsidian's native link updates and `Vault.process` for figures.
+Paste Rename requires Obsidian 1.4.0 or newer. Batch renames use Obsidian's native link updates and `Vault.process` for figures.
 
 ## Develop
 
