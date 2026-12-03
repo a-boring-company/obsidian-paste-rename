@@ -54,8 +54,8 @@ export function deduplicateNewName(settings: PluginSettings, stem: string, exten
 		if (number !== undefined) lastNumber = Math.max(lastNumber, Number(number))
 	}
 
-	if (!isNewNameExist && !settings.dupNumberAlways) return newName
-	// A file already numbered in this series keeps its number, so a repeated batch run changes nothing.
+	// A file already named in this series keeps its name, so a repeated batch run changes nothing.
+	if (file.name === newName || (!isNewNameExist && !settings.dupNumberAlways)) return newName
 	if (dupNameRegex.test(file.name)) return file.name
 	const newNumber = lastNumber + 1
 	return settings.dupNumberAtStart

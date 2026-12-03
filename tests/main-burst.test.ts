@@ -206,6 +206,7 @@ function createBurstProductionHarness(options: BurstProductionHarnessOptions) {
 		vault: {
 			adapter: { exists: async () => true, read: async () => JSON.stringify(DEFAULT_ATTACHMENT_TYPE_CONFIG) },
 			readBinary: async () => new ArrayBuffer(0),
+			getMarkdownFiles: () => [sourceFile],
 			getAbstractFileByPath: (filePath: string) => filesByPath.get(filePath) ?? null,
 			read: vi.fn(async () => diskContent),
 				process: async (_target: TFile, transform: (value: string) => string) => {
@@ -1153,6 +1154,30 @@ it('preserves an outside append when batch renaming from Reading view', async ()
 
 	await vi.waitFor(() => expect(diskContent()).toBe('![[assets/source.png]]\nOutside edit'))
 	expect(file.path).toBe('assets/source.png')
+})
+
+it('retargets a generated figure of the renamed image in another note', async () => {
+	const harness = createBurstProductionHarness({ filePaths: ['assets/old.png'], content: '![[assets/old.png]]' })
+	const { app, diskContent, sourceFile } = harness
+	const otherNote = createFile('notes/other.md')
+	const figure = (path: string) => renderFigure({ src: path, stem: path.slice(7, -4), width: 80 })
+	let otherText = `Shared image\n\n${figure('assets/old.png')}\n`
+	const { process } = app.vault
+	const { getFileCache } = app.metadataCache
+	Object.assign(app.vault, {
+		getMarkdownFiles: () => [sourceFile, otherNote],
+		process: (target: TFile, transform: (value: string) => string) => target === otherNote
+			? Promise.resolve(otherText = transform(otherText)) : process(target, transform),
+	})
+	Object.assign(app.metadataCache, {
+		getFileCache: (target: TFile) => target === otherNote ? cachedMetadataFor(otherText).cache : getFileCache(target),
+	})
+	const events = await registerDownloadEvents(harness)
+
+	events.runCommand(instantBatchCommand)
+
+	await vi.waitFor(() => expect(otherText).toBe(`Shared image\n\n${figure('assets/source.png')}\n`))
+	expect(diskContent()).toBe(figure('assets/source.png'))
 })
 
 it('batch renames a note with no metadata change since load', async () => {

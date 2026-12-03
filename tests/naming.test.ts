@@ -55,6 +55,7 @@ it('keeps a numbered name that already belongs to the target series', () => {
 	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'webp', second)).toBe('photo-2.webp')
 	expect(deduplicateNewName(DEFAULT_SETTINGS, 'photo', 'webp', png)).toBe('photo-3.webp')
 	expect(deduplicateNewName({ ...DEFAULT_SETTINGS, dupNumberAlways: true }, 'photo', 'webp', first)).toBe('photo-1.webp')
+	expect(deduplicateNewName({ ...DEFAULT_SETTINGS, dupNumberAlways: true }, 'photo-1', 'webp', first)).toBe('photo-1.webp')
 })
 
 it('prefixes the next number for extensionless attachments when numbering is mandatory', () => {

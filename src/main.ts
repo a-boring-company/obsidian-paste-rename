@@ -552,8 +552,15 @@ export default class PasteRenamePlugin extends Plugin {
 			if (file.path !== oldPath) renamed.set(oldPath, file)
 			if (!proceed) break
 		}
-		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload.
-		if (renamed.size) await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, index)
+		// Obsidian does not update generated figure paths, so retarget them for completed renames even after unload,
+		// in this note and in every other note with HTML. An unchanged note is not written.
+		if (!renamed.size) return
+		await this.updateFigures(sourceFile, new Set(renamed.values()), renamed, index)
+		for (const note of this.app.vault.getMarkdownFiles()) {
+			if (note !== sourceFile && this.app.metadataCache.getFileCache(note)?.sections?.some(({ type }) => type === 'html')) {
+				await this.updateFigures(note, new Set(), renamed)
+			}
+		}
 	}
 
 	getExactVaultFile(filePath: string): TFile | null {
